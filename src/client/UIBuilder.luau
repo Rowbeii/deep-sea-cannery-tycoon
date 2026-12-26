@@ -1,0 +1,780 @@
+--!strict
+-- UIBuilder: procedurally builds the Deep Sea Cannery Tycoon ScreenGui.
+-- All UI is created in code; no pre-made Studio GUI objects are required.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local TycoonConfig = require(Shared:WaitForChild("TycoonConfig"))
+local NumberFormat = require(Shared:WaitForChild("NumberFormat"))
+local Config: any = TycoonConfig
+
+---------------------------------------------------------------------------
+-- Presentation constants
+---------------------------------------------------------------------------
+
+local PALETTE = {
+	Deep = Color3.fromRGB(6, 20, 34),
+	Mid = Color3.fromRGB(11, 44, 68),
+	Teal = Color3.fromRGB(31, 182, 201),
+	TealBright = Color3.fromRGB(88, 230, 232),
+	Muted = Color3.fromRGB(140, 175, 196),
+	Text = Color3.fromRGB(232, 247, 255),
+	Gold = Color3.fromRGB(255, 206, 84),
+	Row = Color3.fromRGB(14, 52, 78),
+	RowLocked = Color3.fromRGB(10, 34, 52),
+	Error = Color3.fromRGB(255, 130, 130),
+}
+
+local FONT_BOLD = Font.fromEnum(Enum.Font.GothamBold)
+local FONT = Font.fromEnum(Enum.Font.Gotham)
+
+local PANEL_WIDTH = 304
+local ROW_HEIGHT = 104
+
+-- Depth is purely presentational and derived from progress.
+local DEPTH_BASE = 50
+local DEPTH_PER_LEVEL = 10
+local DEPTH_PER_PRESTIGE = 100
+
+-- The Prestige button unlocks at this income rate (config may override it).
+local DEFAULT_PRESTIGE_INCOME = 100_000
+
+local ERROR_TEXT: { [string]: string } = {
+	NOT_LOADED = "Still loading your data…",
+	INVALID_REQUEST = "Invalid upgrade request.",
+	UNKNOWN_UPGRADE = "That upgrade doesn't exist.",
+	MAX_LEVEL = "Already at max level.",
+	INSUFFICIENT_CASH = "Not enough cash.",
+	RATE_LIMITED = "Slow down a moment.",
+	BUSY = "Prestige already in progress.",
+	COOLDOWN = "Prestige is on cooldown.",
+	SAVE_FAILED = "Save failed, try again.",
+	INTERNAL_ERROR = "Server error, try again.",
+}
+
+---------------------------------------------------------------------------
+-- Small helpers
+---------------------------------------------------------------------------
+
+local function new(className: string, props: { [string]: any }, children: { Instance }?): any
+	local instance = Instance.new(className)
+	for key, value in pairs(props) do
+		instance[key] = value
+	end
+	if children ~= nil then
+		for _, child in ipairs(children) do
+			child.Parent = instance
+		end
+	end
+	return instance
+end
+
+local function round2(value: number): number
+	if value ~= value or value == math.huge or value == -math.huge then
+		return 0
+	end
+	return math.floor(value * 100 + 0.5) / 100
+end
+
+local function computeCost(def: any, level: number): number
+	local cost = def.BaseCost * def.CostGrowth ^ level
+	if cost ~= cost or cost >= math.huge then
+		return math.huge
+	end
+	return math.floor(cost)
+end
+
+local function prestigeIncomeRequirement(): number
+	local prestige = Config.Prestige
+	if typeof(prestige) == "table" and typeof(prestige.RequiredIncomePerSecond) == "number" then
+		return prestige.RequiredIncomePerSecond
+	end
+	return DEFAULT_PRESTIGE_INCOME
+end
+
+local function synergyText(def: any): string
+	local synergy = def.Synergy
+	if typeof(synergy) == "table" then
+		local other = synergy.With and Config.Upgrades[synergy.With]
+		local bonus = synergy.BonusPerLevel
+		if other ~= nil and typeof(bonus) == "number" and bonus > 0 then
+			return string.format("Synergy: +%d%% income per %s level", math.floor(bonus * 100 + 0.5), tostring(other.DisplayName))
+		end
+		if typeof(synergy.Description) == "string" then
+			return "Synergy: " .. synergy.Description
+		end
+	end
+	return "Synergy: none"
+end
+
+local function sortedUpgradeIds(): { string }
+	local ids: { string } = {}
+	for id in pairs(Config.Upgrades) do
+		table.insert(ids, id)
+	end
+	table.sort(ids, function(a: string, b: string): boolean
+		local defA = Config.Upgrades[a]
+		local defB = Config.Upgrades[b]
+		if defA.BaseCost ~= defB.BaseCost then
+			return defA.BaseCost < defB.BaseCost
+		end
+		return a < b
+	end)
+	return ids
+end
+
+local function findRemote(remotes: Instance, name: string, className: string): any
+	local child = remotes:WaitForChild(name, 15)
+	if child ~= nil and child:IsA(className) then
+		return child
+	end
+	return nil
+end
+
+---------------------------------------------------------------------------
+-- Shared visual pieces
+---------------------------------------------------------------------------
+
+local function stylePanel(frame: any): ()
+	frame.BackgroundColor3 = PALETTE.Deep
+	frame.BackgroundTransparency = 0.08
+	frame.BorderSizePixel = 0
+
+	new("UICorner", { CornerRadius = UDim.new(0, 18), Parent = frame })
+	new("UIStroke", {
+		Color = PALETTE.Teal,
+		Thickness = 1,
+		Transparency = 0.7,
+		Parent = frame,
+	})
+	new("UIGradient", {
+		Color = ColorSequence.new(PALETTE.Mid, PALETTE.Deep),
+		Rotation = 90,
+		Parent = frame,
+	})
+end
+
+local function buildTopBar(parent: Instance): (any, any, any, any)
+	local bar = new("Frame", {
+		Name = "TopBar",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 12),
+		Size = UDim2.new(1, -24, 0, 68),
+		Parent = parent,
+	})
+	stylePanel(bar)
+
+	local stats: { any } = {}
+	local titles = { "CASH", "CASH / SEC", "DEPTH" }
+	for index, title in ipairs(titles) do
+		local column = new("Frame", {
+			Name = title,
+			Position = UDim2.new((index - 1) / 3, 0, 0, 0),
+			Size = UDim2.new(1 / 3, 0, 1, 0),
+			BackgroundTransparency = 1,
+			Parent = bar,
+		})
+		new("UIPadding", {
+			PaddingLeft = UDim.new(0, 14),
+			PaddingRight = UDim.new(0, 14),
+			PaddingTop = UDim.new(0, 10),
+			PaddingBottom = UDim.new(0, 10),
+			Parent = column,
+		})
+		new("TextLabel", {
+			Name = "Title",
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 0, 0, 0),
+			Size = UDim2.new(1, 0, 0, 16),
+			FontFace = FONT_BOLD,
+			TextSize = 11,
+			TextColor3 = PALETTE.Muted,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Text = title,
+			Parent = column,
+		})
+		local value = new("TextLabel", {
+			Name = "Value",
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 0, 0, 20),
+			Size = UDim2.new(1, 0, 0, 26),
+			FontFace = FONT_BOLD,
+			TextSize = 22,
+			TextColor3 = PALETTE.TealBright,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Text = "0",
+			Parent = column,
+		})
+		table.insert(stats, value)
+	end
+
+	return bar, stats[1], stats[2], stats[3]
+end
+
+local function buildTierRow(parent: Instance, id: string, def: any, order: number): any
+	local frame = new("Frame", {
+		Name = id,
+		LayoutOrder = order,
+		Size = UDim2.new(1, 0, 0, ROW_HEIGHT),
+		BackgroundColor3 = PALETTE.Row,
+		BorderSizePixel = 0,
+		Parent = parent,
+	})
+	new("UICorner", { CornerRadius = UDim.new(0, 12), Parent = frame })
+	new("UIStroke", {
+		Color = PALETTE.Teal,
+		Thickness = 1,
+		Transparency = 0.85,
+		Parent = frame,
+	})
+
+	local nameLabel = new("TextLabel", {
+		Name = "Name",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 10),
+		Size = UDim2.new(1, -108, 0, 20),
+		FontFace = FONT_BOLD,
+		TextSize = 15,
+		TextColor3 = PALETTE.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = def.DisplayName,
+		Parent = frame,
+	})
+	local levelLabel = new("TextLabel", {
+		Name = "Level",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(1, -96, 0, 10),
+		Size = UDim2.new(0, 84, 0, 20),
+		FontFace = FONT_BOLD,
+		TextSize = 12,
+		TextColor3 = PALETTE.Muted,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Text = "Lv 0 / 0",
+		Parent = frame,
+	})
+	local incomeLabel = new("TextLabel", {
+		Name = "Income",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 34),
+		Size = UDim2.new(1, -124, 0, 18),
+		FontFace = FONT,
+		TextSize = 13,
+		TextColor3 = PALETTE.TealBright,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "+0/s",
+		Parent = frame,
+	})
+	local costLabel = new("TextLabel", {
+		Name = "Cost",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 54),
+		Size = UDim2.new(1, -124, 0, 18),
+		FontFace = FONT,
+		TextSize = 13,
+		TextColor3 = PALETTE.Gold,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "Next: 0",
+		Parent = frame,
+	})
+	local synergyLabel = new("TextLabel", {
+		Name = "Synergy",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 76),
+		Size = UDim2.new(1, -124, 0, 16),
+		FontFace = FONT,
+		TextSize = 11,
+		TextColor3 = PALETTE.Muted,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = synergyText(def),
+		Parent = frame,
+	})
+
+	local button = new("TextButton", {
+		Name = "Buy",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0),
+		Size = UDim2.new(0, 84, 0, 38),
+		BackgroundColor3 = PALETTE.RowLocked,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		FontFace = FONT_BOLD,
+		TextSize = 14,
+		TextColor3 = PALETTE.Muted,
+		Text = "Buy",
+		Parent = frame,
+	})
+	new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = button })
+	new("UIStroke", {
+		Color = PALETTE.Teal,
+		Thickness = 1,
+		Transparency = 0.8,
+		Parent = button,
+	})
+
+	return {
+		id = id,
+		frame = frame,
+		nameLabel = nameLabel,
+		levelLabel = levelLabel,
+		incomeLabel = incomeLabel,
+		costLabel = costLabel,
+		synergyLabel = synergyLabel,
+		button = button,
+	}
+end
+
+---------------------------------------------------------------------------
+-- Builder
+---------------------------------------------------------------------------
+
+local UIBuilder = {}
+
+function UIBuilder.Build(player: Player?): ScreenGui
+	local localPlayer = player or Players.LocalPlayer
+	if localPlayer == nil then
+		error("UIBuilder.Build requires a player", 2)
+	end
+
+	local playerGui = localPlayer:WaitForChild("PlayerGui") :: PlayerGui
+
+	local existing = playerGui:FindFirstChild("TycoonUI")
+	if existing ~= nil then
+		existing:Destroy()
+	end
+
+	local gui = new("ScreenGui", {
+		Name = "TycoonUI",
+		ResetOnSpawn = false,
+		DisplayOrder = 5,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Parent = playerGui,
+	}) :: ScreenGui
+
+	-- State mirrored from the server (revision-guarded) ----------------------------------
+
+	local state = {
+		revision = -1,
+		cash = 0,
+		incomePerSecond = 0,
+		prestigeCount = 0,
+		prestigeMultiplier = 1,
+		levels = {} :: { [string]: number },
+	}
+	for id in pairs(Config.Upgrades) do
+		state.levels[id] = 0
+	end
+
+	local rows: { [string]: any } = {}
+	local pendingBuy: { [string]: boolean } = {}
+	local prestigePending = false
+
+	-- Remotes (created by TycoonServer at runtime) --------------------------------------
+
+	local remotes = ReplicatedStorage:WaitForChild("Remotes", 20)
+	local buyRemote: any = nil
+	local prestigeRemote: any = nil
+	local getStateRemote: any = nil
+	local syncEvent: any = nil
+	if remotes ~= nil then
+		buyRemote = findRemote(remotes, "BuyUpgrade", "RemoteFunction")
+		prestigeRemote = findRemote(remotes, "PrestigeReset", "RemoteFunction")
+		getStateRemote = findRemote(remotes, "GetState", "RemoteFunction")
+		syncEvent = findRemote(remotes, "SyncState", "RemoteEvent")
+	end
+
+	-- Top bar ---------------------------------------------------------------------------
+
+	local _, cashLabel, incomeLabel, depthLabel = buildTopBar(gui)
+
+	-- Toast -----------------------------------------------------------------------------
+
+	local toast = new("TextLabel", {
+		Name = "Toast",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -18),
+		Size = UDim2.new(0, 320, 0, 34),
+		BackgroundColor3 = PALETTE.Deep,
+		BackgroundTransparency = 0.15,
+		BorderSizePixel = 0,
+		FontFace = FONT_BOLD,
+		TextSize = 13,
+		TextColor3 = PALETTE.Text,
+		Visible = false,
+		ZIndex = 20,
+		Parent = gui,
+	})
+	new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = toast })
+	new("UIStroke", {
+		Color = PALETTE.Teal,
+		Thickness = 1,
+		Transparency = 0.5,
+		Parent = toast,
+	})
+	local toastToken = 0
+
+	local function showToast(message: string, isError: boolean?): ()
+		toastToken += 1
+		local token = toastToken
+		toast.Text = message
+		toast.TextColor3 = if isError then PALETTE.Error else PALETTE.Text
+		toast.Visible = true
+		task.delay(2, function()
+			if toastToken == token then
+				toast.Visible = false
+			end
+		end)
+	end
+
+	-- Side panel ------------------------------------------------------------------------
+
+	local panel = new("Frame", {
+		Name = "UpgradePanel",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -12, 0, 88),
+		Size = UDim2.new(0, PANEL_WIDTH, 1, -100),
+		Parent = gui,
+	})
+	stylePanel(panel)
+
+	new("TextLabel", {
+		Name = "Header",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 16, 0, 12),
+		Size = UDim2.new(1, -32, 0, 20),
+		FontFace = FONT_BOLD,
+		TextSize = 15,
+		TextColor3 = PALETTE.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "CANNERY TIERS",
+		Parent = panel,
+	})
+	new("TextLabel", {
+		Name = "Subheader",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 16, 0, 30),
+		Size = UDim2.new(1, -32, 0, 14),
+		FontFace = FONT,
+		TextSize = 11,
+		TextColor3 = PALETTE.Muted,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "Buy upgrades to raise your income per second",
+		Parent = panel,
+	})
+
+	local scroller = new("ScrollingFrame", {
+		Name = "Tiers",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Position = UDim2.new(0, 8, 0, 52),
+		Size = UDim2.new(1, -16, 1, -52 - 68),
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = PALETTE.Teal,
+		ScrollBarImageTransparency = 0.3,
+		Parent = panel,
+	})
+	new("UIListLayout", {
+		Padding = UDim.new(0, 8),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = scroller,
+	})
+	new("UIPadding", {
+		PaddingLeft = UDim.new(0, 4),
+		PaddingRight = UDim.new(0, 4),
+		PaddingBottom = UDim.new(0, 8),
+		Parent = scroller,
+	})
+
+	-- Prestige button -------------------------------------------------------------------
+
+	local footer = new("Frame", {
+		Name = "Footer",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 0, 1, -60),
+		Size = UDim2.new(1, 0, 0, 60),
+		Parent = panel,
+	})
+	new("UIPadding", {
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 12),
+		PaddingTop = UDim.new(0, 8),
+		PaddingBottom = UDim.new(0, 8),
+		Parent = footer,
+	})
+	local prestigeButton = new("TextButton", {
+		Name = "Prestige",
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = PALETTE.RowLocked,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		FontFace = FONT_BOLD,
+		TextSize = 14,
+		TextColor3 = PALETTE.Muted,
+		Text = "PRESTIGE",
+		Parent = footer,
+	})
+	new("UICorner", { CornerRadius = UDim.new(0, 12), Parent = prestigeButton })
+	new("UIStroke", {
+		Color = PALETTE.Gold,
+		Thickness = 1,
+		Transparency = 0.85,
+		Parent = prestigeButton,
+	})
+
+	-- Refresh logic ---------------------------------------------------------------------
+
+	local refreshTopBar: () -> ()
+	local refreshRow: (string) -> ()
+	local refreshPrestigeButton: () -> ()
+	local refreshAll: () -> ()
+
+	refreshTopBar = function()
+		cashLabel.Text = NumberFormat.Abbreviate(state.cash)
+		incomeLabel.Text = NumberFormat.Abbreviate(round2(state.incomePerSecond)) .. "/s"
+
+		local totalLevels = 0
+		for _, level in pairs(state.levels) do
+			totalLevels += level
+		end
+		local depth = DEPTH_BASE + totalLevels * DEPTH_PER_LEVEL + state.prestigeCount * DEPTH_PER_PRESTIGE
+		depthLabel.Text = NumberFormat.Abbreviate(depth) .. " m"
+	end
+
+	refreshRow = function(id: string)
+		local row = rows[id]
+		local def = Config.Upgrades[id]
+		if row == nil or def == nil then
+			return
+		end
+
+		local level = state.levels[id] or 0
+		local maxed = level >= def.MaxLevel
+		local cost = computeCost(def, level)
+		local income = level * def.IncomePerLevel * state.prestigeMultiplier
+
+		row.levelLabel.Text = string.format("Lv %d / %d", level, def.MaxLevel)
+		row.incomeLabel.Text = string.format("+%s/s", NumberFormat.Abbreviate(round2(income)))
+		row.costLabel.Text = if maxed then "Fully upgraded" else "Next: " .. NumberFormat.Abbreviate(cost)
+
+		local pending = pendingBuy[id] == true
+		local affordable = not maxed and not pending and buyRemote ~= nil and state.cash >= cost
+
+		row.button.Text = if pending then "…" else "Buy"
+		row.button.Active = affordable
+		row.button.AutoButtonColor = affordable
+		row.button.BackgroundColor3 = if affordable then PALETTE.Teal else PALETTE.RowLocked
+		row.button.TextColor3 = if affordable then PALETTE.Deep else PALETTE.Muted
+		row.frame.BackgroundColor3 = if affordable then PALETTE.Row else PALETTE.RowLocked
+		row.costLabel.TextColor3 = if (not maxed and state.cash >= cost) then PALETTE.Gold else PALETTE.Muted
+	end
+
+	refreshPrestigeButton = function()
+		local required = prestigeIncomeRequirement()
+		local unlocked = state.incomePerSecond >= required
+
+		prestigeButton.Text = if unlocked
+			then string.format("PRESTIGE  ×%.2f INCOME", state.prestigeMultiplier)
+			else string.format("PRESTIGE · REACH %s/s", NumberFormat.Abbreviate(required))
+
+		local clickable = unlocked and not prestigePending and prestigeRemote ~= nil
+		prestigeButton.Active = clickable
+		prestigeButton.AutoButtonColor = clickable
+		prestigeButton.BackgroundColor3 = if unlocked then PALETTE.Gold else PALETTE.RowLocked
+		prestigeButton.TextColor3 = if unlocked then PALETTE.Deep else PALETTE.Muted
+		if prestigePending then
+			prestigeButton.Text = "RESETTING…"
+		end
+	end
+
+	refreshAll = function()
+		refreshTopBar()
+		for id in pairs(rows) do
+			refreshRow(id)
+		end
+		refreshPrestigeButton()
+	end
+
+	-- State ingestion -------------------------------------------------------------------
+
+	local function applyState(payload: any): ()
+		if typeof(payload) ~= "table" then
+			return
+		end
+		local revision = payload.revision
+		if typeof(revision) ~= "number" or revision <= state.revision then
+			return
+		end
+		state.revision = revision
+
+		if typeof(payload.cash) == "number" then
+			state.cash = payload.cash
+		end
+		if typeof(payload.incomePerSecond) == "number" then
+			state.incomePerSecond = payload.incomePerSecond
+		end
+		if typeof(payload.prestigeCount) == "number" then
+			state.prestigeCount = payload.prestigeCount
+		end
+		if typeof(payload.prestigeMultiplier) == "number" then
+			state.prestigeMultiplier = payload.prestigeMultiplier
+		end
+		if typeof(payload.levels) == "table" then
+			for id in pairs(Config.Upgrades) do
+				local level = payload.levels[id]
+				state.levels[id] = if typeof(level) == "number" then level else 0
+			end
+		end
+
+		refreshAll()
+	end
+
+	local function applyMutationResult(result: any): ()
+		if typeof(result.revision) == "number" and result.revision > state.revision then
+			state.revision = result.revision
+		end
+		if typeof(result.cash) == "number" then
+			state.cash = result.cash
+		end
+		if typeof(result.incomePerSecond) == "number" then
+			state.incomePerSecond = result.incomePerSecond
+		end
+		if typeof(result.prestigeCount) == "number" then
+			state.prestigeCount = result.prestigeCount
+		end
+		if typeof(result.prestigeMultiplier) == "number" then
+			state.prestigeMultiplier = result.prestigeMultiplier
+		end
+		if typeof(result.levels) == "table" then
+			for id in pairs(Config.Upgrades) do
+				local level = result.levels[id]
+				if typeof(level) == "number" then
+					state.levels[id] = level
+				end
+			end
+		end
+		refreshAll()
+	end
+
+	-- Request handlers ------------------------------------------------------------------
+
+	local requestBuy: (string) -> ()
+	local requestPrestige: () -> ()
+
+	requestBuy = function(id: string)
+		if pendingBuy[id] == true then
+			return
+		end
+		if buyRemote == nil then
+			showToast("Connecting to server…", true)
+			return
+		end
+
+		pendingBuy[id] = true
+		refreshRow(id)
+
+		task.spawn(function()
+			local ok, result = pcall(function()
+				return buyRemote:InvokeServer(id)
+			end)
+			pendingBuy[id] = nil
+
+			if not ok or typeof(result) ~= "table" then
+				showToast("Purchase failed, try again.", true)
+				refreshAll()
+				return
+			end
+
+			if result.ok then
+				applyMutationResult(result)
+			else
+				local code = typeof(result.code) == "string" and result.code or "INTERNAL_ERROR"
+				showToast(ERROR_TEXT[code] or "Purchase failed.", true)
+				refreshAll()
+			end
+		end)
+	end
+
+	requestPrestige = function()
+		if prestigePending then
+			return
+		end
+		if prestigeRemote == nil then
+			showToast("Connecting to server…", true)
+			return
+		end
+
+		prestigePending = true
+		refreshPrestigeButton()
+
+		task.spawn(function()
+			local ok, result = pcall(function()
+				return prestigeRemote:InvokeServer()
+			end)
+			prestigePending = false
+
+			if not ok or typeof(result) ~= "table" then
+				showToast("Prestige failed, try again.", true)
+				refreshAll()
+				return
+			end
+
+			if result.ok then
+				applyMutationResult(result)
+				showToast("Prestige complete!", false)
+			else
+				local code = typeof(result.code) == "string" and result.code or "INTERNAL_ERROR"
+				showToast(ERROR_TEXT[code] or "Prestige failed.", true)
+				refreshAll()
+			end
+		end)
+	end
+
+	-- Rows ------------------------------------------------------------------------------
+
+	local order = 0
+	for _, id in ipairs(sortedUpgradeIds()) do
+		order += 1
+		local def = Config.Upgrades[id]
+		local row = buildTierRow(scroller, id, def, order)
+		rows[id] = row
+		row.button.Activated:Connect(function()
+			requestBuy(id)
+		end)
+	end
+
+	prestigeButton.Activated:Connect(function()
+		if prestigeButton.Active then
+			requestPrestige()
+		end
+	end)
+
+	-- Remote wiring ---------------------------------------------------------------------
+
+	if syncEvent ~= nil then
+		syncEvent.OnClientEvent:Connect(function(payload: any)
+			applyState(payload)
+		end)
+	end
+
+	if getStateRemote ~= nil then
+		task.spawn(function()
+			local ok, result = pcall(function()
+				return getStateRemote:InvokeServer()
+			end)
+			if ok and typeof(result) == "table" and result.ok == true then
+				applyState(result.state)
+			end
+		end)
+	end
+
+	refreshAll()
+	return gui
+end
+
+return UIBuilder
