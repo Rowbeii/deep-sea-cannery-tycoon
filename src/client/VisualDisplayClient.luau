@@ -241,7 +241,11 @@ end
 ---------------------------------------------------------------------------
 
 local function applyTexture(target: Instance, textureId: string): boolean
-	if target:IsA("Decal") or target:IsA("Texture") then
+	if target:IsA("Decal") then
+		target.Texture = textureId
+		return true
+	end
+	if target:IsA("Texture") then
 		target.Texture = textureId
 		return true
 	end
@@ -249,16 +253,24 @@ local function applyTexture(target: Instance, textureId: string): boolean
 		target.TextureID = textureId
 		return true
 	end
-	if target:IsA("ImageLabel") or target:IsA("ImageButton") then
+	if target:IsA("ImageLabel") then
+		target.Image = textureId
+		return true
+	end
+	if target:IsA("ImageButton") then
 		target.Image = textureId
 		return true
 	end
 
-	local existing = target:FindFirstChildWhichIsA("Decal")
-		or target:FindFirstChildWhichIsA("Texture")
+	local existing = target:FindFirstChildWhichIsA("Decal") or target:FindFirstChildWhichIsA("Texture")
 	if existing ~= nil then
-		existing.Texture = textureId
-		return true
+		if existing:IsA("Decal") then
+			existing.Texture = textureId
+			return true
+		elseif existing:IsA("Texture") then
+			existing.Texture = textureId
+			return true
+		end
 	end
 
 	if target:IsA("BasePart") then

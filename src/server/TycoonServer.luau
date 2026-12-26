@@ -657,9 +657,16 @@ end
 local function SetupRemotes(): ()
 	local remotes = EnsureInstance(ReplicatedStorage, "Remotes", "Folder") :: Folder
 
+	local getState = EnsureInstance(remotes, "GetState", "RemoteFunction") :: RemoteFunction
 	local buyUpgrade = EnsureInstance(remotes, "BuyUpgrade", "RemoteFunction") :: RemoteFunction
 	local prestigeReset = EnsureInstance(remotes, "PrestigeReset", "RemoteFunction") :: RemoteFunction
 	local syncState = EnsureInstance(remotes, "SyncState", "RemoteEvent") :: RemoteEvent
+
+	getState.OnServerInvoke = function(player: Player, ...: any): any
+		return HandleRequest(player, "GetState", function()
+			return GetStateImpl(player)
+		end)
+	end
 
 	buyUpgrade.OnServerInvoke = function(player: Player, ...: any): any
 		local upgradeId = ...

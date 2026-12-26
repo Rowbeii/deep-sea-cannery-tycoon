@@ -59,7 +59,7 @@ local ERROR_TEXT: { [string]: string } = {
 ---------------------------------------------------------------------------
 
 local function new(className: string, props: { [string]: any }, children: { Instance }?): any
-	local instance = Instance.new(className)
+	local instance: any = Instance.new(className)
 	for key, value in pairs(props) do
 		instance[key] = value
 	end
