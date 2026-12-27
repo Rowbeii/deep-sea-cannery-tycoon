@@ -268,6 +268,9 @@ local function hideRawModel(instance: Instance): ()
 	hiddenRawModels[instance] = true
 
 	local function hidePart(part: BasePart)
+		if part:GetAttribute("RawTransparency") == nil then
+			part:SetAttribute("RawTransparency", part.Transparency)
+		end
 		part.Anchored = true
 		part.CanCollide = false
 		part.CanQuery = false
@@ -338,6 +341,13 @@ local function findCanTemplate(): Instance?
 	return findInWorkspace("can_mesh") or findInWorkspace("CanTemplate")
 end
 
+local function restoreVisibility(part: BasePart)
+	local raw = part:GetAttribute("RawTransparency")
+	if typeof(raw) == "number" then
+		part.Transparency = raw
+	end
+end
+
 local function prepareClone(template: Instance): Instance
 	local clone = template:Clone()
 	if clone:IsA("BasePart") then
@@ -345,6 +355,7 @@ local function prepareClone(template: Instance): Instance
 		clone.CanCollide = false
 		clone.CanQuery = false
 		clone.CanTouch = false
+		restoreVisibility(clone)
 	end
 	for _, descendant in ipairs(clone:GetDescendants()) do
 		if descendant:IsA("BasePart") then
@@ -352,6 +363,7 @@ local function prepareClone(template: Instance): Instance
 			descendant.CanCollide = false
 			descendant.CanQuery = false
 			descendant.CanTouch = false
+			restoreVisibility(descendant)
 		end
 	end
 	return clone

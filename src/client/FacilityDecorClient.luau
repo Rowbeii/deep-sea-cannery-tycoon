@@ -15,6 +15,23 @@ type Bounds = {
 	max: Vector3,
 }
 
+type Layout = {
+	centerX: number,
+	centerZ: number,
+	width: number,
+	depth: number,
+	floorY: number,
+	ceilingY: number,
+}
+
+-- Fallback layout if the FacilityFloor part cannot be found.
+local DEFAULT_WIDTH = 110
+local DEFAULT_DEPTH = 60
+local CEILING_HEIGHT = 26
+local WALL_THICKNESS = 1.6
+local CEILING_THICKNESS = 1.4
+local PILLAR_SIZE = 3.4
+
 local PALETTE = {
 	Steel = Color3.fromRGB(38, 46, 54),
 	SteelDark = Color3.fromRGB(24, 30, 36),
@@ -109,126 +126,246 @@ local function makeDecorPart(name: string, parent: Instance, props: { [string]: 
 	return part
 end
 
-local function buildWalls(interior: Folder, bounds: Bounds): ()
+local function readLayout(facility: Instance): Layout
+	local floorPart: BasePart? = nil
+	for _, descendant in ipairs(facility:GetDescendants()) do
+		if descendant:IsA("BasePart") and string.lower(descendant.Name) == "facilityfloor" then
+			floorPart = descendant
+			break
+		end
+	end
+
+	local width = DEFAULT_WIDTH
+	local depth = DEFAULT_DEPTH
+	local centerX = 0
+	local centerZ = 0
+	local floorY = 0
+	if floorPart ~= nil then
+		width = floorPart.Size.X
+		depth = floorPart.Size.Z
+		centerX = floorPart.Position.X
+		centerZ = floorPart.Position.Z
+		floorY = floorPart.Position.Y + floorPart.Size.Y * 0.5
+	end
+
+	return {
+		centerX = centerX,
+		centerZ = centerZ,
+		width = width,
+		depth = depth,
+		floorY = floorY,
+		ceilingY = floorY + CEILING_HEIGHT,
+	}
+end
+
+local function buildWalls(interior: Folder, layout: Layout): ()
 	local wallsFolder = makeFolder("Walls", interior)
-	local thickness = math.clamp(math.min(bounds.size.X, bounds.size.Z) * 0.02, 0.4, 1.2)
-	local height = bounds.size.Y + 6
+	local thickness = WALL_THICKNESS
+	local height = layout.ceilingY - layout.floorY
+	local centerY = layout.floorY + height * 0.5
+	local halfW = layout.width * 0.5
+	local halfD = layout.depth * 0.5
 
-	local north = makeDecorPart("Wall_North", wallsFolder, {
-		Size = Vector3.new(bounds.size.X + thickness * 2, height, thickness),
-		CFrame = CFrame.new(bounds.center.X, bounds.min.Y + height * 0.5, bounds.min.Z - thickness * 0.5),
-		Color = PALETTE.Steel,
-		Material = Enum.Material.DiamondPlate,
-	})
-	local south = makeDecorPart("Wall_South", wallsFolder, {
-		Size = Vector3.new(bounds.size.X + thickness * 2, height, thickness),
-		CFrame = CFrame.new(bounds.center.X, bounds.min.Y + height * 0.5, bounds.max.Z + thickness * 0.5),
-		Color = PALETTE.Steel,
-		Material = Enum.Material.DiamondPlate,
-	})
-	local west = makeDecorPart("Wall_West", wallsFolder, {
-		Size = Vector3.new(thickness, height, bounds.size.Z + thickness * 2),
-		CFrame = CFrame.new(bounds.min.X - thickness * 0.5, bounds.min.Y + height * 0.5, bounds.center.Z),
-		Color = PALETTE.SteelDark,
-		Material = Enum.Material.DiamondPlate,
-	})
-	local east = makeDecorPart("Wall_East", wallsFolder, {
-		Size = Vector3.new(thickness, height, bounds.size.Z + thickness * 2),
-		CFrame = CFrame.new(bounds.max.X + thickness * 0.5, bounds.min.Y + height * 0.5, bounds.center.Z),
-		Color = PALETTE.SteelDark,
-		Material = Enum.Material.DiamondPlate,
-	})
+	local walls = {
+		makeDecorPart("Wall_North", wallsFolder, {
+			Size = Vector3.new(layout.width + thickness * 2, height, thickness),
+			CFrame = CFrame.new(layout.centerX, centerY, layout.centerZ - halfD - thickness * 0.5),
+			Color = PALETTE.Steel,
+			Material = Enum.Material.DiamondPlate,
+		}),
+		makeDecorPart("Wall_South", wallsFolder, {
+			Size = Vector3.new(layout.width + thickness * 2, height, thickness),
+			CFrame = CFrame.new(layout.centerX, centerY, layout.centerZ + halfD + thickness * 0.5),
+			Color = PALETTE.Steel,
+			Material = Enum.Material.DiamondPlate,
+		}),
+		makeDecorPart("Wall_West", wallsFolder, {
+			Size = Vector3.new(thickness, height, layout.depth + thickness * 2),
+			CFrame = CFrame.new(layout.centerX - halfW - thickness * 0.5, centerY, layout.centerZ),
+			Color = PALETTE.SteelDark,
+			Material = Enum.Material.DiamondPlate,
+		}),
+		makeDecorPart("Wall_East", wallsFolder, {
+			Size = Vector3.new(thickness, height, layout.depth + thickness * 2),
+			CFrame = CFrame.new(layout.centerX + halfW + thickness * 0.5, centerY, layout.centerZ),
+			Color = PALETTE.SteelDark,
+			Material = Enum.Material.DiamondPlate,
+		}),
+	}
 
-	-- Trim strips along the wall tops so the steel reads as industrial panelling.
-	for _, wall in ipairs({ north, south, west, east }) do
+	-- Trim strips just under the ceiling so the steel reads as industrial panelling.
+	for _, wall in ipairs(walls) do
 		makeDecorPart(wall.Name .. "_Trim", wallsFolder, {
-			Size = Vector3.new(wall.Size.X * 1.01, 0.35, wall.Size.Z * 1.06),
-			CFrame = wall.CFrame * CFrame.new(0, wall.Size.Y * 0.5 - 0.2, 0),
+			Size = Vector3.new(wall.Size.X * 1.002, 0.5, wall.Size.Z * 1.05),
+			CFrame = wall.CFrame * CFrame.new(0, wall.Size.Y * 0.5 - 0.5, 0),
 			Color = PALETTE.SteelTrim,
 			Material = Enum.Material.Metal,
 		})
 	end
 end
 
-local function buildDome(interior: Folder, bounds: Bounds): ()
-	local domeFolder = makeFolder("Dome", interior)
-	local diameter = math.max(bounds.size.X, bounds.size.Z) * 1.18
-	local baseY = bounds.min.Y + bounds.size.Y + 6
+local function buildPillars(interior: Folder, layout: Layout): ()
+	local pillarsFolder = makeFolder("Pillars", interior)
+	local height = layout.ceilingY - layout.floorY
+	local centerY = layout.floorY + height * 0.5
+	local inset = PILLAR_SIZE * 0.5
 
-	makeDecorPart("ObservationDome", domeFolder, {
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(diameter, diameter * 0.45, diameter),
-		CFrame = CFrame.new(bounds.center.X, baseY, bounds.center.Z),
-		Color = PALETTE.Glass,
-		Material = Enum.Material.Glass,
-		Transparency = 0.78,
-		Reflectance = 0.08,
+	for _, xSign in ipairs({ -1, 1 }) do
+		for _, zSign in ipairs({ -1, 1 }) do
+			local px = layout.centerX + xSign * (layout.width * 0.5 - inset)
+			local pz = layout.centerZ + zSign * (layout.depth * 0.5 - inset)
+			makeDecorPart(string.format("Pillar_%d_%d", xSign, zSign), pillarsFolder, {
+				Size = Vector3.new(PILLAR_SIZE, height, PILLAR_SIZE),
+				CFrame = CFrame.new(px, centerY, pz),
+				Color = PALETTE.Steel,
+				Material = Enum.Material.DiamondPlate,
+			})
+		end
+	end
+end
+
+local function buildCeiling(interior: Folder, layout: Layout): ()
+	local ceilingFolder = makeFolder("Ceiling", interior)
+	local thickness = CEILING_THICKNESS
+	local slabWidth = layout.width + WALL_THICKNESS * 2
+	local slabDepth = layout.depth + WALL_THICKNESS * 2
+
+	-- Solid, sealed industrial slab: its top face sits exactly at ceilingY.
+	makeDecorPart("CeilingSlab", ceilingFolder, {
+		Size = Vector3.new(slabWidth, thickness, slabDepth),
+		CFrame = CFrame.new(layout.centerX, layout.ceilingY - thickness * 0.5, layout.centerZ),
+		Color = PALETTE.SteelDark,
+		Material = Enum.Material.DiamondPlate,
 	})
 
-	-- Ribbed steel ring where the dome meets the walls.
-	local ringRadius = math.max(bounds.size.X, bounds.size.Z) * 0.5 + 0.9
-	makeDecorPart("DomeRing", domeFolder, {
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(ringRadius * 2, 0.5, ringRadius * 2),
-		CFrame = CFrame.new(bounds.center.X, baseY - 0.1, bounds.center.Z),
+	-- Steel cross-ribs under the slab.
+	for i = -1, 1 do
+		makeDecorPart(string.format("CeilingRib_%d", i + 2), ceilingFolder, {
+			Size = Vector3.new(1.0, 0.8, slabDepth - 0.4),
+			CFrame = CFrame.new(layout.centerX + i * layout.width * 0.28, layout.ceilingY - thickness - 0.4, layout.centerZ),
+			Color = PALETTE.SteelTrim,
+			Material = Enum.Material.Metal,
+		})
+	end
+
+	-- Recessed, flush skylight panel centred in the slab at Y = ceilingY + 0.2.
+	local skylightW = layout.width * 0.52
+	local skylightD = layout.depth * 0.56
+	local skylightY = layout.ceilingY + 0.2
+	makeDecorPart("SkylightGlass", ceilingFolder, {
+		Size = Vector3.new(skylightW, 0.4, skylightD),
+		CFrame = CFrame.new(layout.centerX, skylightY, layout.centerZ),
+		Color = PALETTE.Glass,
+		Material = Enum.Material.Glass,
+		Transparency = 0.62,
+		Reflectance = 0.06,
+	})
+
+	local rim = 1.1
+	local rimH = 0.6
+	makeDecorPart("SkylightRim_North", ceilingFolder, {
+		Size = Vector3.new(skylightW + rim * 2, rimH, rim),
+		CFrame = CFrame.new(layout.centerX, skylightY, layout.centerZ - skylightD * 0.5 - rim * 0.5),
 		Color = PALETTE.SteelTrim,
 		Material = Enum.Material.Metal,
 	})
-
-	-- A single neon work light inside the dome so the glass catches a highlight.
-	local domeLightPart = makeDecorPart("DomeLight", domeFolder, {
-		Size = Vector3.new(3, 0.3, 3),
-		CFrame = CFrame.new(bounds.center.X, baseY + diameter * 0.34, bounds.center.Z),
-		Color = PALETTE.Glow,
-		Material = Enum.Material.Neon,
-		Transparency = 0.15,
+	makeDecorPart("SkylightRim_South", ceilingFolder, {
+		Size = Vector3.new(skylightW + rim * 2, rimH, rim),
+		CFrame = CFrame.new(layout.centerX, skylightY, layout.centerZ + skylightD * 0.5 + rim * 0.5),
+		Color = PALETTE.SteelTrim,
+		Material = Enum.Material.Metal,
 	})
-	local light = Instance.new("PointLight")
-	light.Color = PALETTE.Glow
-	light.Brightness = 1.6
-	light.Range = diameter * 0.6
-	light.Shadows = false
-	light.Parent = domeLightPart
+	makeDecorPart("SkylightRim_West", ceilingFolder, {
+		Size = Vector3.new(rim, rimH, skylightD),
+		CFrame = CFrame.new(layout.centerX - skylightW * 0.5 - rim * 0.5, skylightY, layout.centerZ),
+		Color = PALETTE.SteelTrim,
+		Material = Enum.Material.Metal,
+	})
+	makeDecorPart("SkylightRim_East", ceilingFolder, {
+		Size = Vector3.new(rim, rimH, skylightD),
+		CFrame = CFrame.new(layout.centerX + skylightW * 0.5 + rim * 0.5, skylightY, layout.centerZ),
+		Color = PALETTE.SteelTrim,
+		Material = Enum.Material.Metal,
+	})
 end
 
-local function buildWindowFrame(framesFolder: Folder, window: Instance, bounds: Bounds, index: number): ()
-	local bar = math.clamp(math.min(bounds.size.X, bounds.size.Y, bounds.size.Z) * 0.08, 0.18, 0.65)
-	local minV = bounds.min - Vector3.new(bar * 0.5, bar * 0.5, bar * 0.5)
-	local maxV = bounds.max + Vector3.new(bar * 0.5, bar * 0.5, bar * 0.5)
-	local center = (minV + maxV) * 0.5
-	local size = maxV - minV
-
-	local frameFolder = makeFolder(string.format("Frame_%d_%s", index, window.Name), framesFolder)
-
-	-- 12 edges of a box frame enclosing the observation window.
-	for _, y in ipairs({ minV.Y + bar * 0.5, maxV.Y - bar * 0.5 }) do
-		for _, z in ipairs({ minV.Z + bar * 0.5, maxV.Z - bar * 0.5 }) do
-			makeDecorPart("RailX", frameFolder, {
-				Size = Vector3.new(size.X, bar, bar),
-				CFrame = CFrame.new(center.X, y, z),
-				Color = PALETTE.SteelTrim,
-				Material = Enum.Material.Metal,
-			})
+local function getWindowPart(window: Instance): BasePart?
+	if window:IsA("BasePart") then
+		return window
+	end
+	local best: BasePart? = nil
+	for _, descendant in ipairs(window:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			if best == nil or descendant.Size.Magnitude > best.Size.Magnitude then
+				best = descendant
+			end
 		end
 	end
-	for _, x in ipairs({ minV.X + bar * 0.5, maxV.X - bar * 0.5 }) do
-		for _, z in ipairs({ minV.Z + bar * 0.5, maxV.Z - bar * 0.5 }) do
-			makeDecorPart("RailY", frameFolder, {
-				Size = Vector3.new(bar, size.Y, bar),
-				CFrame = CFrame.new(x, center.Y, z),
-				Color = PALETTE.SteelTrim,
-				Material = Enum.Material.Metal,
-			})
-		end
+	return best
+end
+
+local function buildWindowFrame(framesFolder: Folder, window: Instance, index: number): ()
+	local part = getWindowPart(window)
+	if part == nil then
+		return
 	end
-	for _, x in ipairs({ minV.X + bar * 0.5, maxV.X - bar * 0.5 }) do
-		for _, y in ipairs({ minV.Y + bar * 0.5, maxV.Y - bar * 0.5 }) do
-			makeDecorPart("RailZ", frameFolder, {
-				Size = Vector3.new(bar, bar, size.Z),
-				CFrame = CFrame.new(x, y, center.Z),
-				Color = PALETTE.SteelTrim,
-				Material = Enum.Material.Metal,
-			})
+
+	local size = part.Size
+	local base = part.CFrame
+	local bar = math.clamp(math.min(size.X, size.Y, size.Z) * 0.12, 0.7, 1.6)
+	local depth = size.Z + bar
+	local frameFolder = makeFolder(string.format("Frame_%d_%s", index, part.Name), framesFolder)
+
+	-- Thick top, bottom, left and right perimeter beams flush around the tank's exact Size and CFrame.
+	local beams = {
+		{
+			name = "BeamTop",
+			offset = Vector3.new(0, size.Y * 0.5 + bar * 0.5, 0),
+			beamSize = Vector3.new(size.X + bar * 2, bar, depth),
+		},
+		{
+			name = "BeamBottom",
+			offset = Vector3.new(0, -(size.Y * 0.5 + bar * 0.5), 0),
+			beamSize = Vector3.new(size.X + bar * 2, bar, depth),
+		},
+		{
+			name = "BeamLeft",
+			offset = Vector3.new(-(size.X * 0.5 + bar * 0.5), 0, 0),
+			beamSize = Vector3.new(bar, size.Y + bar * 2, depth),
+		},
+		{
+			name = "BeamRight",
+			offset = Vector3.new(size.X * 0.5 + bar * 0.5, 0, 0),
+			beamSize = Vector3.new(bar, size.Y + bar * 2, depth),
+		},
+	}
+	for _, beam in ipairs(beams) do
+		makeDecorPart(beam.name, frameFolder, {
+			Size = beam.beamSize,
+			CFrame = base * CFrame.new(beam.offset),
+			Color = PALETTE.SteelTrim,
+			Material = Enum.Material.Metal,
+		})
+	end
+
+	-- Corner bolts on both faces of the frame.
+	local boltSize = bar * 0.95
+	for _, zSign in ipairs({ 1, -1 }) do
+		for _, xSign in ipairs({ 1, -1 }) do
+			for _, ySign in ipairs({ 1, -1 }) do
+				local offset = Vector3.new(
+					xSign * (size.X * 0.5 + bar * 0.5),
+					ySign * (size.Y * 0.5 + bar * 0.5),
+					zSign * (size.Z * 0.5 + bar * 0.35)
+				)
+				makeDecorPart("Bolt", frameFolder, {
+					Shape = Enum.PartType.Ball,
+					Size = Vector3.new(boltSize, boltSize, boltSize),
+					CFrame = base * CFrame.new(offset),
+					Color = PALETTE.GlowWarm,
+					Material = Enum.Material.Metal,
+				})
+			end
 		end
 	end
 end
@@ -294,10 +431,13 @@ local decoratedWindows: { [Instance]: boolean } = {}
 local windowIndex = 0
 
 local function decorateWindow(interior: Folder, candidate: Instance): ()
-	if string.match(candidate.Name, "^Window_") == nil then
+	if string.match(string.lower(candidate.Name), "^window_") == nil then
 		return
 	end
 	if decoratedWindows[candidate] then
+		return
+	end
+	if getWindowPart(candidate) == nil then
 		return
 	end
 	local windowBounds = computeBounds(candidate)
@@ -311,7 +451,7 @@ local function decorateWindow(interior: Folder, candidate: Instance): ()
 	local lightsFolder = interior:FindFirstChild("TankLights") or makeFolder("TankLights", interior)
 	local bubblesFolder = interior:FindFirstChild("AirBubbles") or makeFolder("AirBubbles", interior)
 
-	buildWindowFrame(framesFolder :: Folder, candidate, windowBounds, windowIndex)
+	buildWindowFrame(framesFolder :: Folder, candidate, windowIndex)
 	buildWindowLights(lightsFolder :: Folder, candidate, windowBounds, windowIndex)
 	buildWindowBubbles(bubblesFolder :: Folder, candidate, windowBounds, windowIndex)
 end
@@ -319,7 +459,7 @@ end
 local function findWindowAncestor(instance: Instance, facility: Instance): Instance?
 	local current = instance.Parent
 	while current ~= nil and current ~= facility do
-		if string.match(current.Name, "^Window_") ~= nil then
+		if string.match(string.lower(current.Name), "^window_") ~= nil then
 			return current
 		end
 		current = current.Parent
@@ -329,7 +469,7 @@ end
 
 local function watchFacility(facility: Instance, interior: Folder): ()
 	facility.DescendantAdded:Connect(function(descendant: Instance)
-		if string.match(descendant.Name, "^Window_") ~= nil then
+		if string.match(string.lower(descendant.Name), "^window_") ~= nil then
 			decorateWindow(interior, descendant)
 		elseif descendant:IsA("BasePart") then
 			local window = findWindowAncestor(descendant, facility)
@@ -338,6 +478,56 @@ local function watchFacility(facility: Instance, interior: Folder): ()
 			end
 		end
 	end)
+end
+
+---------------------------------------------------------------------------
+-- Hide loose imported meshes (Sardine, Mackerel, Bluefin, Oarfish, can_mesh)
+---------------------------------------------------------------------------
+
+local RAW_MESH_NAMES: { [string]: boolean } = {
+	sardine = true,
+	mackerel = true,
+	bluefin = true,
+	oarfish = true,
+	can_mesh = true,
+}
+
+local hiddenRawMeshes: { [Instance]: boolean } = {}
+
+local function hideRawMesh(instance: Instance): ()
+	if hiddenRawMeshes[instance] then
+		return
+	end
+	hiddenRawMeshes[instance] = true
+
+	local function hidePart(part: BasePart)
+		if part:GetAttribute("RawTransparency") == nil then
+			part:SetAttribute("RawTransparency", part.Transparency)
+		end
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanQuery = false
+		part.CanTouch = false
+		part.CastShadow = false
+		part.Transparency = 1
+	end
+
+	if instance:IsA("BasePart") then
+		hidePart(instance)
+	end
+	for _, descendant in ipairs(instance:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			hidePart(descendant)
+		end
+	end
+end
+
+local function hideRawWorkspaceMeshes(): ()
+	for _, descendant in ipairs(Workspace:GetDescendants()) do
+		if (descendant:IsA("Model") or descendant:IsA("BasePart")) and RAW_MESH_NAMES[string.lower(descendant.Name)] == true then
+			hideRawMesh(descendant)
+		end
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -355,11 +545,14 @@ function FacilityDecorClient.BuildInterior(facility: Instance): Folder?
 		return nil
 	end
 
+	local layout = readLayout(facility)
+
 	local interior = Instance.new("Folder")
 	interior.Name = "Interior"
 
-	buildWalls(interior, bounds)
-	buildDome(interior, bounds)
+	buildWalls(interior, layout)
+	buildPillars(interior, layout)
+	buildCeiling(interior, layout)
 	makeFolder("WindowFrames", interior)
 	makeFolder("TankLights", interior)
 	makeFolder("AirBubbles", interior)
@@ -370,6 +563,8 @@ function FacilityDecorClient.BuildInterior(facility: Instance): Folder?
 	for _, descendant in ipairs(facility:GetDescendants()) do
 		decorateWindow(interior, descendant)
 	end
+
+	hideRawWorkspaceMeshes()
 
 	return interior
 end
