@@ -9,17 +9,23 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
-local TycoonConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("TycoonConfig"))
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local TycoonConfig = require(Shared:WaitForChild("TycoonConfig"))
+local NumberFormat = require(Shared:WaitForChild("NumberFormat"))
 local Config: any = TycoonConfig
 
 local MAX_WINDOW_FISH = 3
 local DEFAULT_LEVELS_PER_TIER = 10
+local FONT_BOLD = Font.fromEnum(Enum.Font.GothamBold)
+local FONT = Font.fromEnum(Enum.Font.Gotham)
 
 type Tier = {
 	id: string,
+	displayName: string,
 	index: number,
 	unlockLevel: number,
 	canTextureId: string?,
+	upgradeId: string?,
 	color: Color3,
 }
 
@@ -39,6 +45,19 @@ type Swimmer = {
 	phase: number,
 }
 
+type DisplayPedestal = {
+	instance: Instance,
+	base: CFrame,
+	bobAmplitude: number,
+	bobSpeed: number,
+	rotateSpeed: number,
+	phase: number,
+	nameLabel: any,
+	levelLabel: any,
+	incomeLabel: any,
+	upgradeId: string?,
+}
+
 local CORNERS = {
 	Vector3.new(-0.5, -0.5, -0.5),
 	Vector3.new(-0.5, -0.5, 0.5),
@@ -56,6 +75,13 @@ local swimmers: { Swimmer } = {}
 local spawnedTiers: { [string]: boolean } = {}
 local textureApplied: { [string]: string } = {}
 local rng = Random.new()
+
+local displays: { DisplayPedestal } = {}
+local discoveredDisplays: { [Instance]: boolean } = {}
+local tiersById: { [string]: Tier } = {}
+local upgradeIds: { string } = {}
+local latestLevels: { [string]: number } = {}
+local latestPrestigeMultiplier = 1
 
 local function fishColorFor(index: number, tierCount: number): Color3
 	local ratio = if tierCount > 1 then (index - 1) / (tierCount - 1) else 0
@@ -97,15 +123,47 @@ local function resolveTiers(): { Tier }
 		if typeof(entry.data.CanTextureId) == "string" then
 			textureId = entry.data.CanTextureId
 		end
+		local upgradeId: string? = nil
+		if typeof(entry.data.UpgradeId) == "string" then
+			upgradeId = entry.data.UpgradeId
+		end
+		local displayName = if typeof(entry.data.DisplayName) == "string" then entry.data.DisplayName else entry.id
 		table.insert(tiers, {
 			id = entry.id,
+			displayName = displayName,
 			index = index,
 			unlockLevel = unlockLevel,
 			canTextureId = textureId,
+			upgradeId = upgradeId,
 			color = fishColorFor(index, #entries),
 		})
 	end
 	return tiers
+end
+
+local function sortedUpgradeIds(): { string }
+	local ids: { string } = {}
+	if typeof(Config.Upgrades) == "table" then
+		for id in pairs(Config.Upgrades) do
+			table.insert(ids, id)
+		end
+	end
+	table.sort(ids, function(a: string, b: string): boolean
+		local defA = Config.Upgrades[a]
+		local defB = Config.Upgrades[b]
+		if defA.BaseCost ~= defB.BaseCost then
+			return defA.BaseCost < defB.BaseCost
+		end
+		return a < b
+	end)
+	return ids
+end
+
+local function round2(value: number): number
+	if value ~= value or value == math.huge or value == -math.huge then
+		return 0
+	end
+	return math.floor(value * 100 + 0.5) / 100
 end
 
 local function totalLevels(levels: any): number
@@ -356,6 +414,210 @@ local function stepSwimmers(): ()
 end
 
 ---------------------------------------------------------------------------
+-- CanDisplay pedestals: slow rotation, gentle bob, and info billboards
+---------------------------------------------------------------------------
+
+local function upgradeIdForTier(tier: Tier): string?
+	if tier.upgradeId ~= nil and typeof(Config.Upgrades) == "table" and Config.Upgrades[tier.upgradeId] ~= nil then
+		return tier.upgradeId
+	end
+	if #upgradeIds == 0 then
+		return nil
+	end
+	-- Fall back to the upgrade at the same position in BaseCost order.
+	return upgradeIds[math.min(tier.index, #upgradeIds)]
+end
+
+local function discoverCanDisplays(facility: Instance?): { { instance: Instance, tier: Tier } }
+	local found: { { instance: Instance, tier: Tier } } = {}
+	local seen: { [Instance]: boolean } = {}
+
+	local function add(instance: Instance, tier: Tier)
+		if seen[instance] then
+			return
+		end
+		seen[instance] = true
+		table.insert(found, { instance = instance, tier = tier })
+	end
+
+	for id, tier in pairs(tiersById) do
+		for _, tagged in ipairs(CollectionService:GetTagged("CanDisplay_" .. id)) do
+			add(tagged, tier)
+		end
+	end
+	if facility ~= nil then
+		for _, descendant in ipairs(facility:GetDescendants()) do
+			local suffix = string.match(descendant.Name, "^CanDisplay_(.+)$")
+			if suffix ~= nil and tiersById[suffix] ~= nil then
+				add(descendant, tiersById[suffix])
+			end
+		end
+	end
+	return found
+end
+
+local function createBillboard(container: Instance, position: Vector3, tier: Tier): { [string]: any }
+	local anchor = Instance.new("Part")
+	anchor.Name = "CanLabelAnchor_" .. tier.id
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.CanQuery = false
+	anchor.CanTouch = false
+	anchor.CastShadow = false
+	anchor.Transparency = 1
+	anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+	anchor.CFrame = CFrame.new(position)
+	anchor.Parent = container
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "TierInfo"
+	billboard.Size = UDim2.fromOffset(176, 62)
+	billboard.AlwaysOnTop = false
+	billboard.MaxDistance = 90
+	billboard.Adornee = anchor
+	billboard.Parent = anchor
+
+	local frame = Instance.new("Frame")
+	frame.Name = "Card"
+	frame.Size = UDim2.fromScale(1, 1)
+	frame.BackgroundColor3 = Color3.fromRGB(6, 20, 34)
+	frame.BackgroundTransparency = 0.18
+	frame.BorderSizePixel = 0
+	frame.Parent = billboard
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = frame
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(31, 182, 201)
+	stroke.Thickness = 1
+	stroke.Transparency = 0.45
+	stroke.Parent = frame
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Name"
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Position = UDim2.new(0, 8, 0, 6)
+	nameLabel.Size = UDim2.new(1, -16, 0, 18)
+	nameLabel.FontFace = FONT_BOLD
+	nameLabel.TextSize = 14
+	nameLabel.TextColor3 = Color3.fromRGB(232, 247, 255)
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Center
+	nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	nameLabel.Text = tier.displayName
+	nameLabel.Parent = frame
+
+	local levelLabel = Instance.new("TextLabel")
+	levelLabel.Name = "Level"
+	levelLabel.BackgroundTransparency = 1
+	levelLabel.Position = UDim2.new(0, 8, 0, 24)
+	levelLabel.Size = UDim2.new(1, -16, 0, 16)
+	levelLabel.FontFace = FONT
+	levelLabel.TextSize = 12
+	levelLabel.TextColor3 = Color3.fromRGB(140, 175, 196)
+	levelLabel.TextXAlignment = Enum.TextXAlignment.Center
+	levelLabel.Text = "Lv 0 / 0"
+	levelLabel.Parent = frame
+
+	local incomeLabel = Instance.new("TextLabel")
+	incomeLabel.Name = "Income"
+	incomeLabel.BackgroundTransparency = 1
+	incomeLabel.Position = UDim2.new(0, 8, 0, 40)
+	incomeLabel.Size = UDim2.new(1, -16, 0, 16)
+	incomeLabel.FontFace = FONT_BOLD
+	incomeLabel.TextSize = 12
+	incomeLabel.TextColor3 = Color3.fromRGB(120, 255, 160)
+	incomeLabel.TextXAlignment = Enum.TextXAlignment.Center
+	incomeLabel.Text = "+0/s"
+	incomeLabel.Parent = frame
+
+	return { nameLabel = nameLabel, levelLabel = levelLabel, incomeLabel = incomeLabel }
+end
+
+local function registerDisplay(instance: Instance, tier: Tier): ()
+	local bounds = computeBounds(instance)
+	if bounds == nil then
+		return
+	end
+
+	local basePose: CFrame
+	if instance:IsA("Model") then
+		basePose = instance:GetPivot()
+	elseif instance:IsA("BasePart") then
+		basePose = instance.CFrame
+	else
+		return
+	end
+
+	local container: Instance = instance.Parent or Workspace
+	local labelPosition = Vector3.new(
+		bounds.center.X,
+		bounds.max.Y + math.max(2.0, bounds.size.Y * 0.25),
+		bounds.center.Z
+	)
+	local labels = createBillboard(container, labelPosition, tier)
+
+	local direction = if (#displays % 2 == 0) then 1 else -1
+	table.insert(displays, {
+		instance = instance,
+		base = basePose,
+		bobAmplitude = math.clamp(bounds.size.Y * 0.05, 0.08, 0.35),
+		bobSpeed = rng:NextNumber(1.1, 1.8),
+		rotateSpeed = direction * rng:NextNumber(0.2, 0.35),
+		phase = rng:NextNumber(0, math.pi * 2),
+		nameLabel = labels.nameLabel,
+		levelLabel = labels.levelLabel,
+		incomeLabel = labels.incomeLabel,
+		upgradeId = upgradeIdForTier(tier),
+	})
+end
+
+local function ensureCanDisplays(facility: Instance?): ()
+	for _, entry in ipairs(discoverCanDisplays(facility)) do
+		if not discoveredDisplays[entry.instance] then
+			discoveredDisplays[entry.instance] = true
+			registerDisplay(entry.instance, entry.tier)
+		end
+	end
+end
+
+local function refreshDisplayLabels(): ()
+	for _, display in ipairs(displays) do
+		local level = 0
+		local maxLevel = 0
+		local income = 0
+		local upgradeId = display.upgradeId
+		if upgradeId ~= nil then
+			local def = Config.Upgrades[upgradeId]
+			if def ~= nil then
+				maxLevel = def.MaxLevel
+				level = latestLevels[upgradeId] or 0
+				income = level * def.IncomePerLevel * latestPrestigeMultiplier
+			end
+		end
+		if display.levelLabel ~= nil then
+			display.levelLabel.Text = string.format("Lv %d / %d", level, maxLevel)
+		end
+		if display.incomeLabel ~= nil then
+			display.incomeLabel.Text = string.format("+%s/s", NumberFormat.Abbreviate(round2(income)))
+		end
+	end
+end
+
+local function stepDisplays(): ()
+	local now = os.clock()
+	for _, display in ipairs(displays) do
+		if display.instance.Parent ~= nil then
+			local bob = math.sin(now * display.bobSpeed + display.phase) * display.bobAmplitude
+			local angle = now * display.rotateSpeed
+			local pose = display.base * CFrame.new(0, bob, 0) * CFrame.Angles(0, angle, 0)
+			setPose(display.instance, pose)
+		end
+	end
+end
+
+---------------------------------------------------------------------------
 -- CanDisplay textures
 ---------------------------------------------------------------------------
 
@@ -429,8 +691,25 @@ end
 -- Update loop
 ---------------------------------------------------------------------------
 
-local function update(tiers: { Tier }, total: number): ()
+local function update(tiers: { Tier }, payload: any): ()
+	local total = totalLevels(payload.levels)
+
+	latestLevels = {}
+	latestPrestigeMultiplier = 1
+	if typeof(payload.levels) == "table" then
+		for id, level in pairs(payload.levels) do
+			if typeof(id) == "string" and typeof(level) == "number" then
+				latestLevels[id] = level
+			end
+		end
+	end
+	if typeof(payload.prestigeMultiplier) == "number" then
+		latestPrestigeMultiplier = payload.prestigeMultiplier
+	end
+
 	local facility = Workspace:FindFirstChild("Facility")
+	ensureCanDisplays(facility)
+	refreshDisplayLabels()
 
 	for _, tier in ipairs(tiers) do
 		if total >= tier.unlockLevel then
@@ -462,7 +741,16 @@ function VisualDisplayClient.Start(): ()
 		return
 	end
 
-	RunService.Heartbeat:Connect(stepSwimmers)
+	tiersById = {}
+	for _, tier in ipairs(tiers) do
+		tiersById[tier.id] = tier
+	end
+	upgradeIds = sortedUpgradeIds()
+
+	RunService.Heartbeat:Connect(function()
+		stepSwimmers()
+		stepDisplays()
+	end)
 
 	local remotes = ReplicatedStorage:WaitForChild("Remotes", 20)
 	if remotes == nil then
@@ -479,7 +767,7 @@ function VisualDisplayClient.Start(): ()
 		if typeof(payload) ~= "table" then
 			return
 		end
-		update(tiers, totalLevels(payload.levels))
+		update(tiers, payload)
 	end)
 end
 

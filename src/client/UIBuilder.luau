@@ -5,6 +5,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local TycoonConfig = require(Shared:WaitForChild("TycoonConfig"))
@@ -435,6 +436,80 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		end)
 	end
 
+	-- Sound effects & floating cash pop-ups ---------------------------------------------
+
+	-- Built-in sounds; swap the ids for uploaded assets if you add your own audio.
+	local SOUND_DEFS = {
+		Click = { id = "rbxasset://sounds/electronicpingshort.wav", volume = 0.16, speed = 2.1 },
+		Purchase = { id = "rbxasset://sounds/electronicpingshort.wav", volume = 0.28, speed = 1.25 },
+		Prestige = { id = "rbxasset://sounds/unsheath.wav", volume = 0.4, speed = 0.85 },
+	}
+	local sounds: { [string]: Sound } = {}
+	for soundName, def in pairs(SOUND_DEFS) do
+		local sound = new("Sound", {
+			Name = soundName,
+			SoundId = def.id,
+			Volume = def.volume,
+			PlaybackSpeed = def.speed,
+			Parent = gui,
+		})
+		sounds[soundName] = sound
+	end
+
+	local function playSound(soundName: string): ()
+		local sound = sounds[soundName]
+		if sound ~= nil then
+			sound.TimePosition = 0
+			sound:Play()
+		end
+	end
+
+	local hasState = false
+	local lastPopupAt = 0
+
+	local function spawnCashPopup(delta: number): ()
+		if delta <= 0 then
+			return
+		end
+		local now = os.clock()
+		if now - lastPopupAt < 0.1 then
+			return
+		end
+		lastPopupAt = now
+
+		local anchorPos = cashLabel.AbsolutePosition
+		local anchorSize = cashLabel.AbsoluteSize
+		local startPos = UDim2.fromOffset(anchorPos.X + anchorSize.X * 0.5, anchorPos.Y + anchorSize.Y + 10)
+		local popup = new("TextLabel", {
+			Name = "CashPopup",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = startPos,
+			Size = UDim2.new(0, 180, 0, 24),
+			BackgroundTransparency = 1,
+			FontFace = FONT_BOLD,
+			TextSize = 16,
+			TextColor3 = Color3.fromRGB(120, 255, 160),
+			TextStrokeColor3 = PALETTE.Deep,
+			TextStrokeTransparency = 0.55,
+			Text = "+$" .. NumberFormat.Abbreviate(delta),
+			ZIndex = 15,
+			Parent = gui,
+		})
+		local tween = TweenService:Create(
+			popup,
+			TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{
+				Position = startPos + UDim2.fromOffset(0, -44),
+				TextTransparency = 1,
+				TextStrokeTransparency = 1,
+			}
+		)
+		tween.Completed:Connect(function()
+			popup:Destroy()
+		end)
+		tween:Play()
+	end
+
 	-- Side panel ------------------------------------------------------------------------
 
 	local panel = new("Frame", {
@@ -617,6 +692,7 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		end
 		state.revision = revision
 
+		local previousCash = state.cash
 		if typeof(payload.cash) == "number" then
 			state.cash = payload.cash
 		end
@@ -636,6 +712,10 @@ function UIBuilder.Build(player: Player?): ScreenGui
 			end
 		end
 
+		if hasState and state.cash > previousCash then
+			spawnCashPopup(state.cash - previousCash)
+		end
+		hasState = true
 		refreshAll()
 	end
 
@@ -681,6 +761,7 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		end
 
 		pendingBuy[id] = true
+		playSound("Click")
 		refreshRow(id)
 
 		task.spawn(function()
@@ -696,6 +777,7 @@ function UIBuilder.Build(player: Player?): ScreenGui
 			end
 
 			if result.ok then
+				playSound("Purchase")
 				applyMutationResult(result)
 			else
 				local code = typeof(result.code) == "string" and result.code or "INTERNAL_ERROR"
@@ -715,6 +797,7 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		end
 
 		prestigePending = true
+		playSound("Click")
 		refreshPrestigeButton()
 
 		task.spawn(function()
@@ -730,6 +813,7 @@ function UIBuilder.Build(player: Player?): ScreenGui
 			end
 
 			if result.ok then
+				playSound("Prestige")
 				applyMutationResult(result)
 				showToast("Prestige complete!", false)
 			else
