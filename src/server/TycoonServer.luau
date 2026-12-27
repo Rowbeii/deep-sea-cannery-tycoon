@@ -5,16 +5,19 @@
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local TycoonConfig = require(ReplicatedStorage.Shared.TycoonConfig)
 local Config: any = TycoonConfig
 
-local STORE_NAME = "DeepSeaCanneryTycoon_PlayerData"
+-- Versioned store name: bumping the suffix resets every profile to StartingCash.
+local STORE_NAME = "CanneryTycoon_v2"
 local DATA_VERSION = 1
 local MAX_PRESTIGE_COUNT = 10000
 local LOAD_BACKOFF = { 1, 3 }
 local SAVE_BACKOFF = { 0.5, 1.5, 3 }
 local CLOSE_TIMEOUT = 25
+local DEBUG_ADD_CASH = 10_000
 
 type Levels = { [string]: number }
 
@@ -653,6 +656,28 @@ end
 -- Remotes
 ---------------------------------------------------------------------------
 
+-- Studio-only debug helper: adds a fixed amount of cash to the calling player's
+-- session. The remote is only created and handled when running in Studio, so a
+-- live server never exposes it.
+local function HandleDebugAddCash(player: Player): ()
+	if not RunService:IsStudio() then
+		return
+	end
+	local session = sessions[player]
+	if session == nil or not session.Loaded then
+		return
+	end
+	if not ConsumeToken(session, "DebugAddCash", 5, 5) then
+		return
+	end
+
+	SetCash(session, session.Cash + DEBUG_ADD_CASH)
+	session.Dirty = true
+	session.Revision += 1
+	UpdateLeaderstats(session)
+	BroadcastState(player, session)
+end
+
 local function EnsureInstance(parent: Instance, name: string, className: string): Instance
 	local existing = parent:FindFirstChild(name)
 	if existing ~= nil and existing.ClassName == className then
@@ -691,6 +716,16 @@ local function SetupRemotes(): ()
 	prestigeReset.OnServerInvoke = function(player: Player, ...: any): any
 		return HandleRequest(player, "PrestigeReset", function()
 			return PrestigeResetImpl(player)
+		end)
+	end
+
+	if RunService:IsStudio() then
+		local debugAddCash = EnsureInstance(remotes, "DebugAddCash", "RemoteEvent") :: RemoteEvent
+		debugAddCash.OnServerEvent:Connect(function(player: Player, ...: any)
+			local ok, err = pcall(HandleDebugAddCash, player)
+			if not ok then
+				warn(string.format("[TycoonServer] DebugAddCash failed for %s: %s", player.Name, tostring(err)))
+			end
 		end)
 	end
 

@@ -4,6 +4,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local TycoonConfig = require(Shared:WaitForChild("TycoonConfig"))
@@ -380,11 +381,15 @@ function UIBuilder.Build(player: Player?): ScreenGui
 	local prestigeRemote: any = nil
 	local getStateRemote: any = nil
 	local syncEvent: any = nil
+	local debugAddCashRemote: any = nil
 	if remotes ~= nil then
 		buyRemote = findRemote(remotes, "BuyUpgrade", "RemoteFunction")
 		prestigeRemote = findRemote(remotes, "PrestigeReset", "RemoteFunction")
 		getStateRemote = findRemote(remotes, "GetState", "RemoteFunction")
 		syncEvent = findRemote(remotes, "SyncState", "RemoteEvent")
+		if RunService:IsStudio() then
+			debugAddCashRemote = findRemote(remotes, "DebugAddCash", "RemoteEvent")
+		end
 	end
 
 	-- Top bar ---------------------------------------------------------------------------
@@ -753,6 +758,49 @@ function UIBuilder.Build(player: Player?): ScreenGui
 			requestPrestige()
 		end
 	end)
+
+	-- Studio-only cash test button -------------------------------------------------------
+
+	if RunService:IsStudio() and debugAddCashRemote ~= nil then
+		local debugPending = false
+		local debugButton = new("TextButton", {
+			Name = "DebugAddCash",
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0, 12, 1, -12),
+			Size = UDim2.new(0, 172, 0, 36),
+			BackgroundColor3 = PALETTE.Deep,
+			BackgroundTransparency = 0.1,
+			BorderSizePixel = 0,
+			AutoButtonColor = true,
+			FontFace = FONT_BOLD,
+			TextSize = 13,
+			TextColor3 = PALETTE.Gold,
+			Text = "+$10K (Studio Test)",
+			Parent = gui,
+		})
+		new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = debugButton })
+		new("UIStroke", {
+			Color = PALETTE.Gold,
+			Thickness = 1,
+			Transparency = 0.5,
+			Parent = debugButton,
+		})
+		debugButton.Activated:Connect(function()
+			if debugPending then
+				return
+			end
+			debugPending = true
+			local ok = pcall(function()
+				debugAddCashRemote:FireServer()
+			end)
+			if not ok then
+				showToast("Studio cash button failed.", true)
+			end
+			task.delay(0.25, function()
+				debugPending = false
+			end)
+		end)
+	end
 
 	-- Remote wiring ---------------------------------------------------------------------
 

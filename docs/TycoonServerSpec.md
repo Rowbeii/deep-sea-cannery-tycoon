@@ -118,7 +118,7 @@ Derived-value rules, each implemented as a single pure function and called at ev
 
 ## 4. Persistence (DataStoreService)
 
-- **Store:** `DataStoreService:GetDataStore("DeepSeaCanneryTycoon_PlayerData")`.
+- **Store:** `DataStoreService:GetDataStore("CanneryTycoon_v2")` (versioned suffix; bumping it resets every profile to `StartingCash`).
 - **Key:** `tostring(player.UserId)`.
 - **Persisted document (exact schema, version 1):**
 
@@ -246,6 +246,7 @@ Created by `TycoonServer.Start()` **before** the first `PlayerAdded` can fire, b
 | `ReplicatedStorage.Remotes.GetState` | `RemoteFunction` | client → server → client | One-shot state fetch (UI init/resync) |
 | `ReplicatedStorage.Remotes.BuyUpgrade` | `RemoteFunction` | client → server → client | Purchase one upgrade level |
 | `ReplicatedStorage.Remotes.PrestigeReset` | `RemoteFunction` | client → server → client | Prestige the player |
+| `ReplicatedStorage.Remotes.DebugAddCash` | `RemoteEvent` | client → server | Studio-only: adds 10,000 cash; only created and handled when `RunService:IsStudio()` |
 
 Names are exact and case-sensitive. Each `OnServerInvoke` is assigned exactly once, inside `Start()`. No other remotes are defined by this module.
 
