@@ -248,23 +248,94 @@ local function templateNameFor(tier: Tier): string
 	return FISH_TEMPLATE_FALLBACK[tier.id] or tier.id
 end
 
-local function findFishTemplate(tier: Tier): Instance?
-	local templates = ReplicatedStorage:FindFirstChild("FishTemplates")
-	if templates == nil then
-		return nil
+-- A clean clone kept before a loose workspace mesh is hidden, so later spawns stay visible.
+local pristineCache: { [Instance]: Instance } = {}
+local hiddenRawModels: { [Instance]: boolean } = {}
+
+local function pristineSource(template: Instance): Instance
+	local cached = pristineCache[template]
+	if cached == nil then
+		cached = template:Clone()
+		pristineCache[template] = cached
 	end
-	local wanted = templateNameFor(tier)
-	local direct = templates:FindFirstChild(wanted)
-	if direct ~= nil then
-		return direct
+	return cached
+end
+
+local function hideRawModel(instance: Instance): ()
+	if hiddenRawModels[instance] then
+		return
 	end
-	local lowered = string.lower(wanted)
-	for _, child in ipairs(templates:GetChildren()) do
-		if string.lower(child.Name) == lowered then
-			return child
+	hiddenRawModels[instance] = true
+
+	local function hidePart(part: BasePart)
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanQuery = false
+		part.CanTouch = false
+		part.CastShadow = false
+		part.Transparency = 1
+	end
+
+	if instance:IsA("BasePart") then
+		hidePart(instance)
+	end
+	for _, descendant in ipairs(instance:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			hidePart(descendant)
+		end
+	end
+end
+
+-- Breadth-first search of Workspace for an imported Blender model by name.
+local function findInWorkspace(wantedName: string): Instance?
+	local lowered = string.lower(wantedName)
+	local queue: { Instance } = {}
+	for _, child in ipairs(Workspace:GetChildren()) do
+		table.insert(queue, child)
+	end
+	local head = 1
+	local visited = 0
+	while head <= #queue and visited < 6000 do
+		local current = queue[head]
+		head += 1
+		visited += 1
+		if (current:IsA("Model") or current:IsA("BasePart")) and string.lower(current.Name) == lowered then
+			return current
+		end
+		for _, child in ipairs(current:GetChildren()) do
+			table.insert(queue, child)
 		end
 	end
 	return nil
+end
+
+local function findFishTemplate(tier: Tier): Instance?
+	local wanted = templateNameFor(tier)
+	local templates = ReplicatedStorage:FindFirstChild("FishTemplates")
+	if templates ~= nil then
+		local direct = templates:FindFirstChild(wanted)
+		if direct ~= nil then
+			return direct
+		end
+		local lowered = string.lower(wanted)
+		for _, child in ipairs(templates:GetChildren()) do
+			if string.lower(child.Name) == lowered then
+				return child
+			end
+		end
+	end
+
+	-- FishTemplates is missing or incomplete on the server: fall back to the
+	-- imported Blender model still sitting loose in Workspace.
+	return findInWorkspace(wanted)
+end
+
+local function findCanTemplate(): Instance?
+	local direct = ReplicatedStorage:FindFirstChild("CanTemplate")
+	if direct ~= nil then
+		return direct
+	end
+	return findInWorkspace("can_mesh") or findInWorkspace("CanTemplate")
 end
 
 local function prepareClone(template: Instance): Instance
@@ -335,14 +406,16 @@ local function spawnFish(tier: Tier, window: Instance, bounds: Bounds): ()
 	end
 
 	local template = findFishTemplate(tier)
+	local source: Instance? = nil
 	local templateBounds: Bounds? = nil
 	local scale = 1.0
 	if template ~= nil then
-		templateBounds = computeBounds(template)
+		source = pristineSource(template)
+		templateBounds = computeBounds(source)
 	else
 		warn(
 			string.format(
-				"[VisualDisplayClient] No fish template for %s in ReplicatedStorage.FishTemplates, using placeholder",
+				"[VisualDisplayClient] No fish template for %s in ReplicatedStorage.FishTemplates or Workspace, using placeholder",
 				tier.id
 			)
 		)
@@ -364,8 +437,8 @@ local function spawnFish(tier: Tier, window: Instance, bounds: Bounds): ()
 
 	for index = 1, MAX_WINDOW_FISH do
 		local instance: Instance
-		if template ~= nil then
-			instance = prepareClone(template)
+		if source ~= nil then
+			instance = prepareClone(source)
 			if scale ~= 1.0 then
 				if instance:IsA("Model") then
 					instance:ScaleTo(scale)
@@ -373,7 +446,7 @@ local function spawnFish(tier: Tier, window: Instance, bounds: Bounds): ()
 					instance.Size = instance.Size * scale
 				end
 			end
-			instance.Name = string.format("%s_%d", template.Name, index)
+			instance.Name = string.format("%s_%d", source.Name, index)
 		else
 			instance = makePlaceholderPart(tier, targetLength, index)
 		end
@@ -396,6 +469,11 @@ local function spawnFish(tier: Tier, window: Instance, bounds: Bounds): ()
 			bobSpeed = rng:NextNumber(1.2, 2.4),
 			phase = rng:NextNumber(0, math.pi * 2),
 		})
+	end
+
+	-- Hide the original imported mesh once its clones exist.
+	if template ~= nil and source ~= nil and template:IsDescendantOf(Workspace) then
+		hideRawModel(template)
 	end
 end
 
@@ -536,6 +614,107 @@ local function createBillboard(container: Instance, position: Vector3, tier: Tie
 	return { nameLabel = nameLabel, levelLabel = levelLabel, incomeLabel = incomeLabel }
 end
 
+local function isPlaceholderDisplay(instance: Instance): boolean
+	if not (instance:IsA("BasePart") or instance:IsA("Model")) then
+		return false
+	end
+	if instance:IsA("MeshPart") then
+		return false
+	end
+	for _, descendant in ipairs(instance:GetDescendants()) do
+		if descendant:IsA("MeshPart") or descendant:IsA("SpecialMesh") then
+			return false
+		end
+	end
+	return true
+end
+
+local function hidePlaceholder(instance: Instance): ()
+	if instance:IsA("BasePart") then
+		instance.Transparency = 1
+		instance.CanCollide = false
+	end
+	for _, descendant in ipairs(instance:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			descendant.Transparency = 1
+			descendant.CanCollide = false
+		end
+	end
+end
+
+-- Clones the imported can mesh onto a placeholder pedestal and registers it to spin.
+local function spawnPedestalCan(pedestal: Instance, pedestalBounds: Bounds): boolean
+	local template = findCanTemplate()
+	if template == nil then
+		return false
+	end
+
+	local source = pristineSource(template)
+	local sourceBounds = computeBounds(source)
+	if sourceBounds == nil then
+		return false
+	end
+
+	local clone = prepareClone(source)
+	local targetHeight = math.clamp(
+		math.min(pedestalBounds.size.Y * 0.9, math.min(pedestalBounds.size.X, pedestalBounds.size.Z) * 0.7),
+		0.3,
+		3.0
+	)
+	local scale = math.clamp(targetHeight / math.max(sourceBounds.size.Y, 0.01), 0.05, 25.0)
+	if clone:IsA("Model") then
+		clone:ScaleTo(scale)
+	elseif clone:IsA("BasePart") then
+		clone.Size = clone.Size * scale
+	end
+
+	local scaledBounds = computeBounds(clone)
+	if scaledBounds == nil then
+		clone:Destroy()
+		return false
+	end
+
+	local desiredCenter = Vector3.new(
+		pedestalBounds.center.X,
+		pedestalBounds.max.Y + scaledBounds.size.Y * 0.5 + 0.05,
+		pedestalBounds.center.Z
+	)
+	local delta = desiredCenter - scaledBounds.center
+	local basePose: CFrame
+	if clone:IsA("Model") then
+		basePose = clone:GetPivot() + delta
+		clone:PivotTo(basePose)
+	elseif clone:IsA("BasePart") then
+		basePose = clone.CFrame + delta
+		clone.CFrame = basePose
+	else
+		clone:Destroy()
+		return false
+	end
+
+	clone.Name = string.format("PedestalCan_%s", pedestal.Name)
+	clone.Parent = pedestal.Parent or Workspace
+
+	local direction = if (#displays % 2 == 0) then 1 else -1
+	table.insert(displays, {
+		instance = clone,
+		base = basePose,
+		bobAmplitude = math.clamp(scaledBounds.size.Y * 0.04, 0.03, 0.15),
+		bobSpeed = rng:NextNumber(1.2, 1.7),
+		rotateSpeed = direction * rng:NextNumber(0.45, 0.8),
+		phase = rng:NextNumber(0, math.pi * 2),
+		nameLabel = nil,
+		levelLabel = nil,
+		incomeLabel = nil,
+		upgradeId = nil,
+	})
+
+	if template:IsDescendantOf(Workspace) then
+		hideRawModel(template)
+	end
+	return true
+end
+
 local function registerDisplay(instance: Instance, tier: Tier): ()
 	local bounds = computeBounds(instance)
 	if bounds == nil then
@@ -572,6 +751,13 @@ local function registerDisplay(instance: Instance, tier: Tier): ()
 		incomeLabel = labels.incomeLabel,
 		upgradeId = upgradeIdForTier(tier),
 	})
+
+	-- A bare placeholder pedestal gets a spinning clone of the imported can mesh.
+	if isPlaceholderDisplay(instance) then
+		if spawnPedestalCan(instance, bounds) then
+			hidePlaceholder(instance)
+		end
+	end
 end
 
 local function ensureCanDisplays(facility: Instance?): ()

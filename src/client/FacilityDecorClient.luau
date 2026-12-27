@@ -287,17 +287,71 @@ local function buildWindowBubbles(bubblesFolder: Folder, window: Instance, bound
 end
 
 ---------------------------------------------------------------------------
+-- Window decoration (also runs incrementally as tanks stream in)
+---------------------------------------------------------------------------
+
+local decoratedWindows: { [Instance]: boolean } = {}
+local windowIndex = 0
+
+local function decorateWindow(interior: Folder, candidate: Instance): ()
+	if string.match(candidate.Name, "^Window_") == nil then
+		return
+	end
+	if decoratedWindows[candidate] then
+		return
+	end
+	local windowBounds = computeBounds(candidate)
+	if windowBounds == nil then
+		return
+	end
+	decoratedWindows[candidate] = true
+	windowIndex += 1
+
+	local framesFolder = interior:FindFirstChild("WindowFrames") or makeFolder("WindowFrames", interior)
+	local lightsFolder = interior:FindFirstChild("TankLights") or makeFolder("TankLights", interior)
+	local bubblesFolder = interior:FindFirstChild("AirBubbles") or makeFolder("AirBubbles", interior)
+
+	buildWindowFrame(framesFolder :: Folder, candidate, windowBounds, windowIndex)
+	buildWindowLights(lightsFolder :: Folder, candidate, windowBounds, windowIndex)
+	buildWindowBubbles(bubblesFolder :: Folder, candidate, windowBounds, windowIndex)
+end
+
+local function findWindowAncestor(instance: Instance, facility: Instance): Instance?
+	local current = instance.Parent
+	while current ~= nil and current ~= facility do
+		if string.match(current.Name, "^Window_") ~= nil then
+			return current
+		end
+		current = current.Parent
+	end
+	return nil
+end
+
+local function watchFacility(facility: Instance, interior: Folder): ()
+	facility.DescendantAdded:Connect(function(descendant: Instance)
+		if string.match(descendant.Name, "^Window_") ~= nil then
+			decorateWindow(interior, descendant)
+		elseif descendant:IsA("BasePart") then
+			local window = findWindowAncestor(descendant, facility)
+			if window ~= nil then
+				decorateWindow(interior, window)
+			end
+		end
+	end)
+end
+
+---------------------------------------------------------------------------
 -- Public API
 ---------------------------------------------------------------------------
 
 function FacilityDecorClient.BuildInterior(facility: Instance): Folder?
-	if facility:FindFirstChild("Interior") ~= nil then
-		return nil
+	local existing = facility:FindFirstChild("Interior")
+	if existing ~= nil then
+		return existing :: Folder
 	end
 
 	local bounds = computeBounds(facility)
 	if bounds == nil then
-		warn("[FacilityDecorClient] workspace.Facility has no parts to decorate")
 		return nil
 	end
 
@@ -306,26 +360,17 @@ function FacilityDecorClient.BuildInterior(facility: Instance): Folder?
 
 	buildWalls(interior, bounds)
 	buildDome(interior, bounds)
-
-	local framesFolder = makeFolder("WindowFrames", interior)
-	local lightsFolder = makeFolder("TankLights", interior)
-	local bubblesFolder = makeFolder("AirBubbles", interior)
-
-	-- Every Window_<TierId> tank gets a metal frame, a spotlight and rising bubbles.
-	local index = 0
-	for _, descendant in ipairs(facility:GetDescendants()) do
-		if string.match(descendant.Name, "^Window_") ~= nil then
-			index += 1
-			local windowBounds = computeBounds(descendant)
-			if windowBounds ~= nil then
-				buildWindowFrame(framesFolder, descendant, windowBounds, index)
-				buildWindowLights(lightsFolder, descendant, windowBounds, index)
-				buildWindowBubbles(bubblesFolder, descendant, windowBounds, index)
-			end
-		end
-	end
+	makeFolder("WindowFrames", interior)
+	makeFolder("TankLights", interior)
+	makeFolder("AirBubbles", interior)
 
 	interior.Parent = facility
+
+	-- Decorate every Window_<TierId> tank that is already present.
+	for _, descendant in ipairs(facility:GetDescendants()) do
+		decorateWindow(interior, descendant)
+	end
+
 	return interior
 end
 
@@ -335,13 +380,21 @@ function FacilityDecorClient.Start(): ()
 	end
 	started = true
 
-	local facility = Workspace:WaitForChild("Facility", 20)
-	if facility == nil then
-		warn("[FacilityDecorClient] workspace.Facility never appeared")
-		return
-	end
-
-	FacilityDecorClient.BuildInterior(facility)
+	-- workspace.Facility may load before or after the player joins, and its parts
+	-- may stream in later, so keep checking until the interior has been built.
+	task.spawn(function()
+		while true do
+			local facility = Workspace:FindFirstChild("Facility")
+			if facility ~= nil then
+				local interior = FacilityDecorClient.BuildInterior(facility)
+				if interior ~= nil then
+					watchFacility(facility, interior)
+					return
+				end
+			end
+			task.wait(0.5)
+		end
+	end)
 end
 
 return FacilityDecorClient
