@@ -150,7 +150,7 @@ until ok or attempt == 3
 ```
 
 - `SanitizeDocument(old)`:
-  - `old == nil` → `{ Version = 1, Cash = 0, Levels = DefaultLevels(), PrestigeCount = 0 }`.
+  - `old == nil` → `{ Version = 1, Cash = TycoonConfig.StartingCash, Levels = DefaultLevels(), PrestigeCount = 0 }`.
   - Non-table `old` → same default (logged with `warn`).
   - `Cash`: finite number → `math.floor`, clamped to `[0, CashCap]`; otherwise 0.
   - `Levels`: for each id in `TycoonConfig.Upgrades`, take `old.Levels[id]` if it is a finite number, `math.floor`, clamped to `[0, def.MaxLevel]`, else 0. Ids not in `TycoonConfig.Upgrades` are dropped; missing ids become 0.

@@ -267,6 +267,10 @@ local function ValidateConfig(): string?
 	if cashCap == nil or cashCap <= 0 or cashCap > 9e15 then
 		return "CashCap must be a number in (0, 9e15]"
 	end
+	local startingCash = asFiniteNumber(Config.StartingCash)
+	if startingCash == nil or startingCash < 0 then
+		return "StartingCash must be a number >= 0"
+	end
 	local autoSave = asFiniteNumber(Config.AutoSaveInterval)
 	if autoSave == nil or autoSave < 5 then
 		return "AutoSaveInterval must be a number >= 5"
@@ -279,9 +283,18 @@ end
 -- Persistence
 ---------------------------------------------------------------------------
 
+-- Starting cash for brand-new documents; existing saves keep their stored value.
+local function startingCash(): number
+	local value = asFiniteNumber(Config.StartingCash)
+	if value == nil or value < 0 then
+		return 0
+	end
+	return math.min(math.floor(value), Config.CashCap)
+end
+
 local function SanitizeDocument(old: any): PlayerDocument
 	local levels = DefaultLevels()
-	local cash = 0
+	local cash = startingCash()
 	local prestigeCount = 0
 
 	if typeof(old) == "table" then

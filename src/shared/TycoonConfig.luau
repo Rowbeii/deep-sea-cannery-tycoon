@@ -51,6 +51,9 @@ local TycoonConfig = {
 		CooldownSeconds = 5,
 	},
 
+	-- New players start with enough cash to buy the cheapest upgrade immediately.
+	StartingCash = 100,
+
 	-- Cash is capped to stay inside the float-safe integer range.
 	CashCap = 1e15,
 

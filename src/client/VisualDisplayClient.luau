@@ -1,6 +1,6 @@
 --!strict
--- VisualDisplayClient: populates Facility windows with placeholder swimming fish and
--- swaps the CanDisplay_<TierId> textures as tiers unlock.
+-- VisualDisplayClient: populates Facility windows with swimming fish cloned from
+-- ReplicatedStorage.FishTemplates and swaps the CanDisplay_<TierId> textures as tiers unlock.
 -- Tiers come from TycoonConfig.Tiers when present, otherwise from TycoonConfig.Fish
 -- (ordered by Value), so Window_Sardine etc. resolve out of the box.
 
@@ -29,7 +29,7 @@ type Bounds = {
 }
 
 type Swimmer = {
-	part: BasePart,
+	instance: Instance,
 	origin: Vector3,
 	axis: Vector3,
 	amplitude: number,
@@ -163,7 +163,96 @@ local function computeBounds(root: Instance): Bounds?
 end
 
 ---------------------------------------------------------------------------
--- Placeholder fish
+-- Fish templates
+---------------------------------------------------------------------------
+
+-- Config tier ids that differ from the imported Blender model names map onto a template here.
+-- A tier entry in TycoonConfig may also set `Template` or `ModelName` to override this.
+local FISH_TEMPLATE_FALLBACK: { [string]: string } = {
+	Sardine = "Sardine",
+	Tuna = "Mackerel",
+	Swordfish = "Bluefin",
+	DeepSeaEel = "Oarfish",
+}
+
+local function templateNameFor(tier: Tier): string
+	local fish = Config.Fish
+	if typeof(fish) == "table" and typeof(fish[tier.id]) == "table" then
+		local data = fish[tier.id]
+		if typeof(data.Template) == "string" then
+			return data.Template
+		end
+		if typeof(data.ModelName) == "string" then
+			return data.ModelName
+		end
+	end
+	return FISH_TEMPLATE_FALLBACK[tier.id] or tier.id
+end
+
+local function findFishTemplate(tier: Tier): Instance?
+	local templates = ReplicatedStorage:FindFirstChild("FishTemplates")
+	if templates == nil then
+		return nil
+	end
+	local wanted = templateNameFor(tier)
+	local direct = templates:FindFirstChild(wanted)
+	if direct ~= nil then
+		return direct
+	end
+	local lowered = string.lower(wanted)
+	for _, child in ipairs(templates:GetChildren()) do
+		if string.lower(child.Name) == lowered then
+			return child
+		end
+	end
+	return nil
+end
+
+local function prepareClone(template: Instance): Instance
+	local clone = template:Clone()
+	if clone:IsA("BasePart") then
+		clone.Anchored = true
+		clone.CanCollide = false
+		clone.CanQuery = false
+		clone.CanTouch = false
+	end
+	for _, descendant in ipairs(clone:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			descendant.Anchored = true
+			descendant.CanCollide = false
+			descendant.CanQuery = false
+			descendant.CanTouch = false
+		end
+	end
+	return clone
+end
+
+local function setPose(instance: Instance, pose: CFrame): ()
+	if instance:IsA("Model") then
+		instance:PivotTo(pose)
+	elseif instance:IsA("BasePart") then
+		instance.CFrame = pose
+	end
+end
+
+local function makePlaceholderPart(tier: Tier, fishLength: number, index: number): BasePart
+	local part = Instance.new("Part")
+	part.Name = string.format("PlaceholderFish_%s_%d", tier.id, index)
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Material = Enum.Material.SmoothPlastic
+	part.Transparency = 0.2
+	part.Color = tier.color
+	-- Long axis on Z so the part points along +Z like the imported fish templates.
+	part.Size = Vector3.new(fishLength * 0.22, fishLength * 0.32, fishLength)
+	return part
+end
+
+---------------------------------------------------------------------------
+-- Swimming fish
 ---------------------------------------------------------------------------
 
 local function spawnFish(tier: Tier, window: Instance, bounds: Bounds): ()
@@ -177,9 +266,8 @@ local function spawnFish(tier: Tier, window: Instance, bounds: Bounds): ()
 	local depthAxis = if axis == Vector3.xAxis then Vector3.zAxis else Vector3.xAxis
 	local depthSpan = math.min(size.X, size.Z)
 
-	local fishLength = math.clamp(span * 0.14, 0.45, 1.8)
-	fishLength = math.min(fishLength, math.max(span - 0.2, 0.2))
-	local amplitude = math.max(0.05, span * 0.5 - fishLength * 0.5 - 0.1)
+	local targetLength = math.clamp(span * 0.18, 0.45, 2.4)
+	targetLength = math.min(targetLength, math.max(span - 0.2, 0.2))
 	local bobAmplitude = math.clamp(size.Y * 0.18, 0.05, 0.4)
 
 	local container: Instance = window
@@ -187,29 +275,60 @@ local function spawnFish(tier: Tier, window: Instance, bounds: Bounds): ()
 		container = window.Parent or Workspace
 	end
 
+	local template = findFishTemplate(tier)
+	local templateBounds: Bounds? = nil
+	local scale = 1.0
+	if template ~= nil then
+		templateBounds = computeBounds(template)
+	else
+		warn(
+			string.format(
+				"[VisualDisplayClient] No fish template for %s in ReplicatedStorage.FishTemplates, using placeholder",
+				tier.id
+			)
+		)
+	end
+	if templateBounds ~= nil then
+		local templateLength = math.max(templateBounds.size.X, templateBounds.size.Z, 0.01)
+		local templateWidth = math.max(math.min(templateBounds.size.X, templateBounds.size.Z), 0.01)
+		local lengthScale = targetLength / templateLength
+		local depthScale = (depthSpan * 0.4) / templateWidth
+		local heightScale = (size.Y * 0.6) / math.max(templateBounds.size.Y, 0.01)
+		scale = math.clamp(math.min(lengthScale, depthScale, heightScale), 0.05, 10.0)
+	end
+
+	local fishLength = targetLength
+	if templateBounds ~= nil then
+		fishLength = math.max(templateBounds.size.X, templateBounds.size.Z) * scale
+	end
+	local amplitude = math.max(0.05, span * 0.5 - fishLength * 0.5 - 0.1)
+
 	for index = 1, MAX_WINDOW_FISH do
-		local part = Instance.new("Part")
-		part.Name = string.format("PlaceholderFish_%s_%d", tier.id, index)
-		part.Anchored = true
-		part.CanCollide = false
-		part.CanQuery = false
-		part.CanTouch = false
-		part.CastShadow = false
-		part.Material = Enum.Material.SmoothPlastic
-		part.Transparency = 0.2
-		part.Color = tier.color
-		-- Long axis on Z so CFrame.lookAt points the fish along its swim direction.
-		part.Size = Vector3.new(fishLength * 0.22, fishLength * 0.32, fishLength)
+		local instance: Instance
+		if template ~= nil then
+			instance = prepareClone(template)
+			if scale ~= 1.0 then
+				if instance:IsA("Model") then
+					instance:ScaleTo(scale)
+				elseif instance:IsA("BasePart") then
+					instance.Size = instance.Size * scale
+				end
+			end
+			instance.Name = string.format("%s_%d", template.Name, index)
+		else
+			instance = makePlaceholderPart(tier, targetLength, index)
+		end
 
 		local origin = bounds.center
 			+ axis * rng:NextNumber(-amplitude * 0.3, amplitude * 0.3)
 			+ depthAxis * rng:NextNumber(-depthSpan * 0.2, depthSpan * 0.2)
 			+ Vector3.new(0, rng:NextNumber(-size.Y * 0.2, size.Y * 0.2), 0)
-		part.CFrame = CFrame.lookAt(origin, origin + axis)
-		part.Parent = container
+		-- Templates face +Z, so aim the look vector (-Z) opposite to the swim direction.
+		setPose(instance, CFrame.lookAt(origin, origin - axis))
+		instance.Parent = container
 
 		table.insert(swimmers, {
-			part = part,
+			instance = instance,
 			origin = origin,
 			axis = axis,
 			amplitude = amplitude,
@@ -224,14 +343,14 @@ end
 local function stepSwimmers(): ()
 	local now = os.clock()
 	for _, swimmer in ipairs(swimmers) do
-		local part = swimmer.part
-		if part.Parent ~= nil then
+		local instance = swimmer.instance
+		if instance.Parent ~= nil then
 			local swing = math.sin(now * swimmer.speed + swimmer.phase)
 			local velocity = math.cos(now * swimmer.speed + swimmer.phase)
 			local bob = math.sin(now * swimmer.bobSpeed + swimmer.phase) * swimmer.bobAmplitude
 			local position = swimmer.origin + swimmer.axis * (swing * swimmer.amplitude) + Vector3.new(0, bob, 0)
 			local direction = swimmer.axis * (if velocity >= 0 then 1 else -1)
-			part.CFrame = CFrame.lookAt(position, position + direction)
+			setPose(instance, CFrame.lookAt(position, position - direction))
 		end
 	end
 end
