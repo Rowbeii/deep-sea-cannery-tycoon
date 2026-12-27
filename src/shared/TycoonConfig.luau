@@ -43,6 +43,41 @@ local TycoonConfig = {
 		},
 	},
 
+	-- One-time research upgrades. Each permanently multiplies ALL upgrade income;
+	-- multipliers compound (x1.5 then x2 = x3 total).
+	Research = {
+		PressurizedHulls = {
+			DisplayName = "Pressurized Hulls",
+			Description = "Deeper tanks keep the catch fresher, longer.",
+			Cost = 25_000,
+			Multiplier = 1.5,
+		},
+		SonarFishFinders = {
+			DisplayName = "Sonar Fish Finders",
+			Description = "Never miss a shoal again.",
+			Cost = 250_000,
+			Multiplier = 1.5,
+		},
+		AutomatedTinning = {
+			DisplayName = "Automated Tinning",
+			Description = "Robotic canning lines run around the clock.",
+			Cost = 2_500_000,
+			Multiplier = 2,
+		},
+		DeepSeaBranding = {
+			DisplayName = "Deep-Sea Branding",
+			Description = "Premium labels double every can's value.",
+			Cost = 25_000_000,
+			Multiplier = 2,
+		},
+	},
+
+	-- Offline earnings: up to 2 hours of passive income at 50% efficiency while away.
+	OfflineEarnings = {
+		MaxHours = 2,
+		Efficiency = 0.5,
+	},
+
 	-- Prestige tuning.
 	Prestige = {
 		CashRequirement = 1_000_000,

@@ -53,6 +53,8 @@ local ERROR_TEXT: { [string]: string } = {
 	BUSY = "Prestige already in progress.",
 	COOLDOWN = "Prestige is on cooldown.",
 	SAVE_FAILED = "Save failed, try again.",
+	UNKNOWN_RESEARCH = "That research doesn't exist.",
+	ALREADY_OWNED = "Already researched.",
 	INTERNAL_ERROR = "Server error, try again.",
 }
 
@@ -121,6 +123,25 @@ local function sortedUpgradeIds(): { string }
 		local defB = Config.Upgrades[b]
 		if defA.BaseCost ~= defB.BaseCost then
 			return defA.BaseCost < defB.BaseCost
+		end
+		return a < b
+	end)
+	return ids
+end
+
+local function sortedResearchIds(): { string }
+	local ids: { string } = {}
+	if typeof(Config.Research) ~= "table" then
+		return ids
+	end
+	for id in pairs(Config.Research) do
+		table.insert(ids, id)
+	end
+	table.sort(ids, function(a: string, b: string): boolean
+		local defA = Config.Research[a]
+		local defB = Config.Research[b]
+		if defA.Cost ~= defB.Cost then
+			return defA.Cost < defB.Cost
 		end
 		return a < b
 	end)
@@ -330,6 +351,107 @@ local function buildTierRow(parent: Instance, id: string, def: any, order: numbe
 	}
 end
 
+local function buildResearchRow(parent: Instance, id: string, def: any, order: number): any
+	local frame = new("Frame", {
+		Name = id,
+		LayoutOrder = order,
+		Size = UDim2.new(1, 0, 0, 96),
+		BackgroundColor3 = PALETTE.RowLocked,
+		BorderSizePixel = 0,
+		Parent = parent,
+	})
+	new("UICorner", { CornerRadius = UDim.new(0, 12), Parent = frame })
+	new("UIStroke", {
+		Color = PALETTE.Gold,
+		Thickness = 1,
+		Transparency = 0.85,
+		Parent = frame,
+	})
+
+	local nameLabel = new("TextLabel", {
+		Name = "Name",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 10),
+		Size = UDim2.new(1, -100, 0, 20),
+		FontFace = FONT_BOLD,
+		TextSize = 15,
+		TextColor3 = PALETTE.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = def.DisplayName,
+		Parent = frame,
+	})
+	local multLabel = new("TextLabel", {
+		Name = "Multiplier",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(1, -88, 0, 10),
+		Size = UDim2.new(0, 76, 0, 20),
+		FontFace = FONT_BOLD,
+		TextSize = 14,
+		TextColor3 = PALETTE.Gold,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Text = string.format("×%s", tostring(def.Multiplier)),
+		Parent = frame,
+	})
+	local descLabel = new("TextLabel", {
+		Name = "Description",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 32),
+		Size = UDim2.new(1, -24, 0, 16),
+		FontFace = FONT,
+		TextSize = 11,
+		TextColor3 = PALETTE.Muted,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = if typeof(def.Description) == "string" then def.Description else "Permanent global income bonus.",
+		Parent = frame,
+	})
+	local costLabel = new("TextLabel", {
+		Name = "Cost",
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 56),
+		Size = UDim2.new(1, -124, 0, 18),
+		FontFace = FONT,
+		TextSize = 13,
+		TextColor3 = PALETTE.Gold,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "Cost: 0",
+		Parent = frame,
+	})
+
+	local button = new("TextButton", {
+		Name = "Buy",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0),
+		Size = UDim2.new(0, 84, 0, 38),
+		BackgroundColor3 = PALETTE.RowLocked,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		FontFace = FONT_BOLD,
+		TextSize = 13,
+		TextColor3 = PALETTE.Muted,
+		Text = "Research",
+		Parent = frame,
+	})
+	new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = button })
+	new("UIStroke", {
+		Color = PALETTE.Gold,
+		Thickness = 1,
+		Transparency = 0.8,
+		Parent = button,
+	})
+
+	return {
+		id = id,
+		frame = frame,
+		nameLabel = nameLabel,
+		multLabel = multLabel,
+		descLabel = descLabel,
+		costLabel = costLabel,
+		button = button,
+	}
+end
+
 ---------------------------------------------------------------------------
 -- Builder
 ---------------------------------------------------------------------------
@@ -365,26 +487,37 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		incomePerSecond = 0,
 		prestigeCount = 0,
 		prestigeMultiplier = 1,
+		researchMultiplier = 1,
 		levels = {} :: { [string]: number },
+		research = {} :: { [string]: boolean },
 	}
 	for id in pairs(Config.Upgrades) do
 		state.levels[id] = 0
 	end
+	if typeof(Config.Research) == "table" then
+		for id in pairs(Config.Research) do
+			state.research[id] = false
+		end
+	end
 
 	local rows: { [string]: any } = {}
 	local pendingBuy: { [string]: boolean } = {}
+	local researchRows: { [string]: any } = {}
+	local pendingResearch: { [string]: boolean } = {}
 	local prestigePending = false
 
 	-- Remotes (created by TycoonServer at runtime) --------------------------------------
 
 	local remotes = ReplicatedStorage:WaitForChild("Remotes", 20)
 	local buyRemote: any = nil
+	local researchRemote: any = nil
 	local prestigeRemote: any = nil
 	local getStateRemote: any = nil
 	local syncEvent: any = nil
 	local debugAddCashRemote: any = nil
 	if remotes ~= nil then
 		buyRemote = findRemote(remotes, "BuyUpgrade", "RemoteFunction")
+		researchRemote = findRemote(remotes, "BuyResearch", "RemoteFunction")
 		prestigeRemote = findRemote(remotes, "PrestigeReset", "RemoteFunction")
 		getStateRemote = findRemote(remotes, "GetState", "RemoteFunction")
 		syncEvent = findRemote(remotes, "SyncState", "RemoteEvent")
@@ -510,6 +643,95 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		tween:Play()
 	end
 
+	-- Welcome Back popup (offline earnings) ---------------------------------------------
+
+	local function showWelcomeBack(earned: number): ()
+		local existingWelcome = gui:FindFirstChild("WelcomeBack")
+		if existingWelcome ~= nil then
+			existingWelcome:Destroy()
+		end
+
+		local card = new("Frame", {
+			Name = "WelcomeBack",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.42, 0),
+			Size = UDim2.new(0, 310, 0, 156),
+			BackgroundColor3 = PALETTE.Deep,
+			BackgroundTransparency = 0.05,
+			BorderSizePixel = 0,
+			ZIndex = 30,
+			Parent = gui,
+		})
+		new("UICorner", { CornerRadius = UDim.new(0, 16), Parent = card })
+		new("UIStroke", {
+			Color = PALETTE.Gold,
+			Thickness = 1.5,
+			Transparency = 0.3,
+			Parent = card,
+		})
+		new("TextLabel", {
+			Name = "Title",
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 16, 0, 14),
+			Size = UDim2.new(1, -32, 0, 22),
+			FontFace = FONT_BOLD,
+			TextSize = 17,
+			TextColor3 = PALETTE.Gold,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Text = "WELCOME BACK",
+			Parent = card,
+		})
+		new("TextLabel", {
+			Name = "Amount",
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 16, 0, 40),
+			Size = UDim2.new(1, -32, 0, 30),
+			FontFace = FONT_BOLD,
+			TextSize = 24,
+			TextColor3 = PALETTE.TealBright,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Text = "+$" .. NumberFormat.Abbreviate(earned),
+			Parent = card,
+		})
+		new("TextLabel", {
+			Name = "Subtitle",
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 16, 0, 72),
+			Size = UDim2.new(1, -32, 0, 30),
+			FontFace = FONT,
+			TextSize = 12,
+			TextColor3 = PALETTE.Muted,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Text = "Your crew kept the cannery running while you were away.",
+			Parent = card,
+		})
+		local collectButton = new("TextButton", {
+			Name = "Collect",
+			Position = UDim2.new(0, 16, 1, -48),
+			Size = UDim2.new(1, -32, 0, 34),
+			BackgroundColor3 = PALETTE.Gold,
+			BorderSizePixel = 0,
+			AutoButtonColor = true,
+			FontFace = FONT_BOLD,
+			TextSize = 14,
+			TextColor3 = PALETTE.Deep,
+			Text = "COLLECT",
+			Parent = card,
+		})
+		new("UICorner", { CornerRadius = UDim.new(0, 10), Parent = collectButton })
+		collectButton.Activated:Connect(function()
+			playSound("Purchase")
+			card:Destroy()
+		end)
+
+		task.delay(12, function()
+			if card.Parent ~= nil then
+				card:Destroy()
+			end
+		end)
+	end
+
 	-- Side panel ------------------------------------------------------------------------
 
 	local panel = new("Frame", {
@@ -524,52 +746,95 @@ function UIBuilder.Build(player: Player?): ScreenGui
 	new("TextLabel", {
 		Name = "Header",
 		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 16, 0, 12),
-		Size = UDim2.new(1, -32, 0, 20),
+		Position = UDim2.new(0, 16, 0, 10),
+		Size = UDim2.new(1, -32, 0, 18),
 		FontFace = FONT_BOLD,
-		TextSize = 15,
+		TextSize = 14,
 		TextColor3 = PALETTE.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = "CANNERY TIERS",
-		Parent = panel,
-	})
-	new("TextLabel", {
-		Name = "Subheader",
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 16, 0, 30),
-		Size = UDim2.new(1, -32, 0, 14),
-		FontFace = FONT,
-		TextSize = 11,
-		TextColor3 = PALETTE.Muted,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = "Buy upgrades to raise your income per second",
+		Text = "CANNERY OPERATIONS",
 		Parent = panel,
 	})
 
-	local scroller = new("ScrollingFrame", {
-		Name = "Tiers",
+	local tabBar = new("Frame", {
+		Name = "Tabs",
 		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 8, 0, 52),
-		Size = UDim2.new(1, -16, 1, -52 - 68),
-		CanvasSize = UDim2.new(0, 0, 0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollBarThickness = 3,
-		ScrollBarImageColor3 = PALETTE.Teal,
-		ScrollBarImageTransparency = 0.3,
+		Position = UDim2.new(0, 12, 0, 34),
+		Size = UDim2.new(1, -24, 0, 26),
 		Parent = panel,
 	})
-	new("UIListLayout", {
-		Padding = UDim.new(0, 8),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Parent = scroller,
-	})
-	new("UIPadding", {
-		PaddingLeft = UDim.new(0, 4),
-		PaddingRight = UDim.new(0, 4),
-		PaddingBottom = UDim.new(0, 8),
-		Parent = scroller,
-	})
+
+	local function makeTab(tabName: string, labelText: string, position: UDim2): any
+		local tab = new("TextButton", {
+			Name = tabName,
+			Position = position,
+			Size = UDim2.new(0.5, -4, 1, 0),
+			BackgroundColor3 = PALETTE.RowLocked,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			FontFace = FONT_BOLD,
+			TextSize = 12,
+			TextColor3 = PALETTE.Muted,
+			Text = labelText,
+			Parent = tabBar,
+		})
+		new("UICorner", { CornerRadius = UDim.new(0, 8), Parent = tab })
+		return tab
+	end
+
+	local tiersTab = makeTab("TiersTab", "UPGRADES", UDim2.new(0, 0, 0, 0))
+	local researchTab = makeTab("ResearchTab", "RESEARCH", UDim2.new(0.5, 4, 0, 0))
+
+	local function makeScroller(scrollerName: string): any
+		local list = new("ScrollingFrame", {
+			Name = scrollerName,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0, 8, 0, 68),
+			Size = UDim2.new(1, -16, 1, -68 - 68),
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = PALETTE.Teal,
+			ScrollBarImageTransparency = 0.3,
+			Parent = panel,
+		})
+		new("UIListLayout", {
+			Padding = UDim.new(0, 8),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = list,
+		})
+		new("UIPadding", {
+			PaddingLeft = UDim.new(0, 4),
+			PaddingRight = UDim.new(0, 4),
+			PaddingBottom = UDim.new(0, 8),
+			Parent = list,
+		})
+		return list
+	end
+
+	local scroller = makeScroller("Tiers")
+	local researchScroller = makeScroller("Research")
+	researchScroller.Visible = false
+
+	local function setActiveTab(tab: string): ()
+		scroller.Visible = tab == "tiers"
+		researchScroller.Visible = tab == "research"
+		tiersTab.BackgroundColor3 = if tab == "tiers" then PALETTE.Teal else PALETTE.RowLocked
+		tiersTab.TextColor3 = if tab == "tiers" then PALETTE.Deep else PALETTE.Muted
+		researchTab.BackgroundColor3 = if tab == "research" then PALETTE.Teal else PALETTE.RowLocked
+		researchTab.TextColor3 = if tab == "research" then PALETTE.Deep else PALETTE.Muted
+	end
+
+	tiersTab.Activated:Connect(function()
+		playSound("Click")
+		setActiveTab("tiers")
+	end)
+	researchTab.Activated:Connect(function()
+		playSound("Click")
+		setActiveTab("research")
+	end)
+	setActiveTab("tiers")
 
 	-- Prestige button -------------------------------------------------------------------
 
@@ -611,6 +876,7 @@ function UIBuilder.Build(player: Player?): ScreenGui
 
 	local refreshTopBar: () -> ()
 	local refreshRow: (string) -> ()
+	local refreshResearchRow: (string) -> ()
 	local refreshPrestigeButton: () -> ()
 	local refreshAll: () -> ()
 
@@ -654,6 +920,41 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		row.costLabel.TextColor3 = if (not maxed and state.cash >= cost) then PALETTE.Gold else PALETTE.Muted
 	end
 
+	refreshResearchRow = function(id: string)
+		local row = researchRows[id]
+		local def = Config.Research[id]
+		if row == nil or def == nil then
+			return
+		end
+
+		local owned = state.research[id] == true
+		local pending = pendingResearch[id] == true
+		local cost = math.floor(def.Cost)
+		local affordable = not owned and not pending and researchRemote ~= nil and state.cash >= cost
+
+		row.costLabel.Text = if owned then "Permanent bonus active" else "Cost: " .. NumberFormat.Abbreviate(cost)
+		row.costLabel.TextColor3 = if owned
+			then PALETTE.TealBright
+			elseif state.cash >= cost then PALETTE.Gold
+			else PALETTE.Muted
+
+		if pending then
+			row.button.Text = "…"
+		elseif owned then
+			row.button.Text = "OWNED"
+		else
+			row.button.Text = "Research"
+		end
+		row.button.Active = affordable
+		row.button.AutoButtonColor = affordable
+		row.button.BackgroundColor3 = if affordable then PALETTE.Teal else PALETTE.RowLocked
+		row.button.TextColor3 = if affordable
+			then PALETTE.Deep
+			elseif owned then PALETTE.TealBright
+			else PALETTE.Muted
+		row.frame.BackgroundColor3 = if affordable then PALETTE.Row else PALETTE.RowLocked
+	end
+
 	refreshPrestigeButton = function()
 		local required = prestigeIncomeRequirement()
 		local unlocked = state.incomePerSecond >= required
@@ -676,6 +977,9 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		refreshTopBar()
 		for id in pairs(rows) do
 			refreshRow(id)
+		end
+		for id in pairs(researchRows) do
+			refreshResearchRow(id)
 		end
 		refreshPrestigeButton()
 	end
@@ -711,11 +1015,22 @@ function UIBuilder.Build(player: Player?): ScreenGui
 				state.levels[id] = if typeof(level) == "number" then level else 0
 			end
 		end
+		if typeof(payload.researchMultiplier) == "number" then
+			state.researchMultiplier = payload.researchMultiplier
+		end
+		if typeof(payload.research) == "table" then
+			for id in pairs(Config.Research) do
+				state.research[id] = payload.research[id] == true
+			end
+		end
 
 		if hasState and state.cash > previousCash then
 			spawnCashPopup(state.cash - previousCash)
 		end
 		hasState = true
+		if typeof(payload.offlineEarnings) == "number" and payload.offlineEarnings > 0 then
+			showWelcomeBack(payload.offlineEarnings)
+		end
 		refreshAll()
 	end
 
@@ -743,12 +1058,21 @@ function UIBuilder.Build(player: Player?): ScreenGui
 				end
 			end
 		end
+		if typeof(result.researchMultiplier) == "number" then
+			state.researchMultiplier = result.researchMultiplier
+		end
+		if typeof(result.research) == "table" then
+			for id in pairs(Config.Research) do
+				state.research[id] = result.research[id] == true
+			end
+		end
 		refreshAll()
 	end
 
 	-- Request handlers ------------------------------------------------------------------
 
 	local requestBuy: (string) -> ()
+	local requestBuyResearch: (string) -> ()
 	local requestPrestige: () -> ()
 
 	requestBuy = function(id: string)
@@ -782,6 +1106,43 @@ function UIBuilder.Build(player: Player?): ScreenGui
 			else
 				local code = typeof(result.code) == "string" and result.code or "INTERNAL_ERROR"
 				showToast(ERROR_TEXT[code] or "Purchase failed.", true)
+				refreshAll()
+			end
+		end)
+	end
+
+	requestBuyResearch = function(id: string)
+		if pendingResearch[id] == true then
+			return
+		end
+		if researchRemote == nil then
+			showToast("Connecting to server…", true)
+			return
+		end
+
+		pendingResearch[id] = true
+		playSound("Click")
+		refreshResearchRow(id)
+
+		task.spawn(function()
+			local ok, result = pcall(function()
+				return researchRemote:InvokeServer(id)
+			end)
+			pendingResearch[id] = nil
+
+			if not ok or typeof(result) ~= "table" then
+				showToast("Research failed, try again.", true)
+				refreshAll()
+				return
+			end
+
+			if result.ok then
+				playSound("Prestige")
+				applyMutationResult(result)
+				showToast("Research complete!", false)
+			else
+				local code = typeof(result.code) == "string" and result.code or "INTERNAL_ERROR"
+				showToast(ERROR_TEXT[code] or "Research failed.", true)
 				refreshAll()
 			end
 		end)
@@ -834,6 +1195,17 @@ function UIBuilder.Build(player: Player?): ScreenGui
 		rows[id] = row
 		row.button.Activated:Connect(function()
 			requestBuy(id)
+		end)
+	end
+
+	local researchOrder = 0
+	for _, id in ipairs(sortedResearchIds()) do
+		researchOrder += 1
+		local def = Config.Research[id]
+		local row = buildResearchRow(researchScroller, id, def, researchOrder)
+		researchRows[id] = row
+		row.button.Activated:Connect(function()
+			requestBuyResearch(id)
 		end)
 	end
 

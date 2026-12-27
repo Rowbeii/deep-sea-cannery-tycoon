@@ -225,6 +225,9 @@ type StatePayload = {
 	levels: Levels,              -- fresh copy, integers
 	prestigeCount: number,       -- integer
 	prestigeMultiplier: number,  -- derived, e.g. 1.25
+	research: { [string]: boolean }, -- owned research ids
+	researchMultiplier: number,  -- compounded product of owned research multipliers
+	offlineEarnings: number,     -- offline income granted on join (sent once, then 0)
 	incomePerSecond: number,     -- rounded to 2 decimals
 	cashCap: number,             -- TycoonConfig.CashCap
 	serverTime: number,          -- os.time() at payload construction
@@ -246,6 +249,7 @@ Created by `TycoonServer.Start()` **before** the first `PlayerAdded` can fire, b
 | `ReplicatedStorage.Remotes.GetState` | `RemoteFunction` | client → server → client | One-shot state fetch (UI init/resync) |
 | `ReplicatedStorage.Remotes.BuyUpgrade` | `RemoteFunction` | client → server → client | Purchase one upgrade level |
 | `ReplicatedStorage.Remotes.PrestigeReset` | `RemoteFunction` | client → server → client | Prestige the player |
+| `ReplicatedStorage.Remotes.BuyResearch` | `RemoteFunction` | client → server → client | Buy a one-time research upgrade (permanent income multiplier) |
 | `ReplicatedStorage.Remotes.DebugAddCash` | `RemoteEvent` | client → server | Studio-only: adds 10,000 cash; only created and handled when `RunService:IsStudio()` |
 
 Names are exact and case-sensitive. Each `OnServerInvoke` is assigned exactly once, inside `Start()`. No other remotes are defined by this module.

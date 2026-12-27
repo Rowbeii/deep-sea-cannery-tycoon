@@ -29,11 +29,15 @@ type UpgradeDef = {
 	IncomePerLevel: number,
 }
 
+type ResearchMap = { [string]: boolean }
+
 type PlayerDocument = {
 	Version: number,
 	Cash: number,
 	Levels: Levels,
 	PrestigeCount: number,
+	Research: ResearchMap,
+	LastLogoutTimestamp: number,
 }
 
 type Bucket = {
@@ -47,6 +51,9 @@ type Session = {
 	Levels: Levels,
 	PrestigeCount: number,
 	PrestigeMultiplier: number,
+	Research: ResearchMap,
+	ResearchMultiplier: number,
+	PendingOfflineEarnings: number,
 	IncomeRemainder: number,
 	IncomePerSecond: number,
 	Dirty: boolean,
@@ -115,6 +122,26 @@ local function DefaultLevels(): Levels
 	return levels
 end
 
+local function CopyResearch(research: ResearchMap): ResearchMap
+	local copy: ResearchMap = {}
+	for id, owned in pairs(research) do
+		if owned == true then
+			copy[id] = true
+		end
+	end
+	return copy
+end
+
+local function ComputeResearchMultiplier(research: ResearchMap): number
+	local multiplier = 1
+	for id, def in pairs(Config.Research) do
+		if research[id] == true then
+			multiplier *= def.Multiplier
+		end
+	end
+	return multiplier
+end
+
 local function ComputePrestigeMultiplier(prestigeCount: number): number
 	return 1 + prestigeCount * Config.Prestige.MultiplierPerPrestige
 end
@@ -135,7 +162,40 @@ local function ComputeIncomePerSecond(session: Session): number
 			total += level * def.IncomePerLevel
 		end
 	end
-	return total * session.PrestigeMultiplier
+	return total * session.PrestigeMultiplier * session.ResearchMultiplier
+end
+
+-- Passive income earned while the player was away, from their stored document.
+local function ComputeOfflineIncome(document: PlayerDocument): number
+	local offline = Config.OfflineEarnings
+	local lastLogout = document.LastLogoutTimestamp
+	if typeof(lastLogout) ~= "number" or lastLogout <= 0 then
+		return 0
+	end
+
+	local maxSeconds = math.max(0, offline.MaxHours * 3600)
+	local elapsed = math.clamp(os.time() - lastLogout, 0, maxSeconds)
+	if elapsed <= 0 then
+		return 0
+	end
+
+	local base = 0
+	for id, def in pairs(Config.Upgrades) do
+		local level = document.Levels[id] or 0
+		if level > 0 then
+			base += level * def.IncomePerLevel
+		end
+	end
+	if base <= 0 then
+		return 0
+	end
+
+	local perSecond = base * ComputePrestigeMultiplier(document.PrestigeCount) * ComputeResearchMultiplier(document.Research)
+	local earned = math.floor(perSecond * elapsed * offline.Efficiency)
+	if earned ~= earned or earned <= 0 then
+		return 0
+	end
+	return math.min(earned, Config.CashCap)
 end
 
 -- The single place cash is ever written to; keeps it a whole number in [0, CashCap].
@@ -181,6 +241,9 @@ local function BuildStatePayload(session: Session): { [string]: any }
 		levels = CopyLevels(session.Levels),
 		prestigeCount = session.PrestigeCount,
 		prestigeMultiplier = session.PrestigeMultiplier,
+		research = CopyResearch(session.Research),
+		researchMultiplier = Round2(session.ResearchMultiplier),
+		offlineEarnings = session.PendingOfflineEarnings,
 		incomePerSecond = Round2(session.IncomePerSecond),
 		cashCap = Config.CashCap,
 		serverTime = os.time(),
@@ -191,6 +254,8 @@ local function BroadcastState(player: Player, session: Session): ()
 	local remote = syncStateEvent
 	if remote ~= nil and player.Parent ~= nil then
 		remote:FireClient(player, BuildStatePayload(session))
+		-- Offline earnings are delivered exactly once, on the first broadcast.
+		session.PendingOfflineEarnings = 0
 	end
 end
 
@@ -274,6 +339,47 @@ local function ValidateConfig(): string?
 	if startingCash == nil or startingCash < 0 then
 		return "StartingCash must be a number >= 0"
 	end
+
+	local research = Config.Research
+	if typeof(research) ~= "table" then
+		return "TycoonConfig.Research is missing"
+	end
+	for id, def in pairs(research) do
+		if typeof(id) ~= "string" or #id < 1 or #id > 64 or not string.match(id, "^[%w_]+$") then
+			return string.format("Research has an invalid id: %s", tostring(id))
+		end
+		if typeof(def) ~= "table" then
+			return string.format("Research.%s must be a table", id)
+		end
+		if typeof(def.DisplayName) ~= "string" then
+			return string.format("Research.%s.DisplayName must be a string", id)
+		end
+		if def.Description ~= nil and typeof(def.Description) ~= "string" then
+			return string.format("Research.%s.Description must be a string", id)
+		end
+		local cost = asFiniteNumber(def.Cost)
+		if cost == nil or cost < 0 or cost ~= math.floor(cost) then
+			return string.format("Research.%s.Cost must be a whole number >= 0", id)
+		end
+		local mult = asFiniteNumber(def.Multiplier)
+		if mult == nil or mult < 1 then
+			return string.format("Research.%s.Multiplier must be a number >= 1", id)
+		end
+	end
+
+	local offline = Config.OfflineEarnings
+	if typeof(offline) ~= "table" then
+		return "TycoonConfig.OfflineEarnings is missing"
+	end
+	local maxHours = asFiniteNumber(offline.MaxHours)
+	if maxHours == nil or maxHours < 0 then
+		return "OfflineEarnings.MaxHours must be a number >= 0"
+	end
+	local efficiency = asFiniteNumber(offline.Efficiency)
+	if efficiency == nil or efficiency < 0 or efficiency > 1 then
+		return "OfflineEarnings.Efficiency must be a number in [0, 1]"
+	end
+
 	local autoSave = asFiniteNumber(Config.AutoSaveInterval)
 	if autoSave == nil or autoSave < 5 then
 		return "AutoSaveInterval must be a number >= 5"
@@ -299,6 +405,8 @@ local function SanitizeDocument(old: any): PlayerDocument
 	local levels = DefaultLevels()
 	local cash = startingCash()
 	local prestigeCount = 0
+	local research: ResearchMap = {}
+	local lastLogoutTimestamp = 0
 
 	if typeof(old) == "table" then
 		local storedCash = asFiniteNumber(old.Cash)
@@ -320,6 +428,19 @@ local function SanitizeDocument(old: any): PlayerDocument
 		if storedPrestige ~= nil then
 			prestigeCount = math.clamp(math.floor(storedPrestige), 0, MAX_PRESTIGE_COUNT)
 		end
+
+		if typeof(old.Research) == "table" then
+			for id in pairs(Config.Research) do
+				if old.Research[id] == true then
+					research[id] = true
+				end
+			end
+		end
+
+		local storedLogout = asFiniteNumber(old.LastLogoutTimestamp)
+		if storedLogout ~= nil and storedLogout > 0 then
+			lastLogoutTimestamp = math.floor(storedLogout)
+		end
 	elseif old ~= nil then
 		warn(string.format("[TycoonServer] Discarding non-table stored document (%s)", typeof(old)))
 	end
@@ -329,6 +450,8 @@ local function SanitizeDocument(old: any): PlayerDocument
 		Cash = cash,
 		Levels = levels,
 		PrestigeCount = prestigeCount,
+		Research = research,
+		LastLogoutTimestamp = lastLogoutTimestamp,
 	}
 end
 
@@ -358,6 +481,9 @@ local function NewSession(userId: number, document: PlayerDocument): Session
 		Levels = CopyLevels(document.Levels),
 		PrestigeCount = document.PrestigeCount,
 		PrestigeMultiplier = ComputePrestigeMultiplier(document.PrestigeCount),
+		Research = CopyResearch(document.Research),
+		ResearchMultiplier = 1,
+		PendingOfflineEarnings = 0,
 		IncomeRemainder = 0,
 		IncomePerSecond = 0,
 		Dirty = false,
@@ -369,6 +495,7 @@ local function NewSession(userId: number, document: PlayerDocument): Session
 		Buckets = {},
 		LeaderstatsCash = nil,
 	}
+	session.ResearchMultiplier = ComputeResearchMultiplier(session.Research)
 	session.IncomePerSecond = ComputeIncomePerSecond(session)
 	return session
 end
@@ -393,6 +520,8 @@ local function SaveAsync(session: Session): boolean
 		Cash = session.Cash,
 		Levels = CopyLevels(session.Levels),
 		PrestigeCount = session.PrestigeCount,
+		Research = CopyResearch(session.Research),
+		LastLogoutTimestamp = os.time(),
 	}
 	local revisionAtStart = session.Revision
 	local key = tostring(session.UserId)
@@ -565,6 +694,60 @@ local function BuyUpgradeImpl(player: Player, upgradeId: any): { [string]: any }
 	}
 end
 
+local function BuyResearchImpl(player: Player, researchId: any): { [string]: any }
+	local session = sessions[player]
+	if session == nil or not session.Loaded then
+		return { ok = false, code = "NOT_LOADED" }
+	end
+	if not ConsumeToken(session, "BuyResearch", 10, 10) then
+		return { ok = false, code = "RATE_LIMITED" }
+	end
+	if session.PrestigeInFlight then
+		return { ok = false, code = "BUSY" }
+	end
+
+	if typeof(researchId) ~= "string" then
+		return { ok = false, code = "INVALID_REQUEST" }
+	end
+	if #researchId < 1 or #researchId > 64 or not string.match(researchId, "^[%w_]+$") then
+		return { ok = false, code = "INVALID_REQUEST" }
+	end
+
+	local def = rawget(Config.Research, researchId)
+	if def == nil then
+		return { ok = false, code = "UNKNOWN_RESEARCH" }
+	end
+	if session.Research[researchId] == true then
+		return { ok = false, code = "ALREADY_OWNED" }
+	end
+
+	local cost = math.floor(def.Cost)
+	if cost < 0 or session.Cash < cost then
+		return { ok = false, code = "INSUFFICIENT_CASH" }
+	end
+
+	SetCash(session, session.Cash - cost)
+	session.Research[researchId] = true
+	session.ResearchMultiplier = ComputeResearchMultiplier(session.Research)
+	session.IncomePerSecond = ComputeIncomePerSecond(session)
+	session.Dirty = true
+	session.Revision += 1
+
+	UpdateLeaderstats(session)
+	BroadcastState(player, session)
+
+	return {
+		ok = true,
+		researchId = researchId,
+		cost = cost,
+		cash = session.Cash,
+		research = CopyResearch(session.Research),
+		researchMultiplier = Round2(session.ResearchMultiplier),
+		incomePerSecond = Round2(session.IncomePerSecond),
+		revision = session.Revision,
+	}
+end
+
 local function RestoreSnapshot(session: Session, snapshot: Snapshot): ()
 	session.Cash = snapshot.Cash
 	session.Levels = snapshot.Levels
@@ -697,6 +880,7 @@ local function SetupRemotes(): ()
 
 	local getState = EnsureInstance(remotes, "GetState", "RemoteFunction") :: RemoteFunction
 	local buyUpgrade = EnsureInstance(remotes, "BuyUpgrade", "RemoteFunction") :: RemoteFunction
+	local buyResearch = EnsureInstance(remotes, "BuyResearch", "RemoteFunction") :: RemoteFunction
 	local prestigeReset = EnsureInstance(remotes, "PrestigeReset", "RemoteFunction") :: RemoteFunction
 	local syncState = EnsureInstance(remotes, "SyncState", "RemoteEvent") :: RemoteEvent
 
@@ -710,6 +894,13 @@ local function SetupRemotes(): ()
 		local upgradeId = ...
 		return HandleRequest(player, "BuyUpgrade", function()
 			return BuyUpgradeImpl(player, upgradeId)
+		end)
+	end
+
+	buyResearch.OnServerInvoke = function(player: Player, ...: any): any
+		local researchId = ...
+		return HandleRequest(player, "BuyResearch", function()
+			return BuyResearchImpl(player, researchId)
 		end)
 	end
 
@@ -785,6 +976,16 @@ local function OnPlayerAdded(player: Player): ()
 	end
 
 	local session = NewSession(player.UserId, document)
+
+	-- Grant offline passive income (capped) and flag it for the first sync.
+	local offlineEarnings = ComputeOfflineIncome(document)
+	if offlineEarnings > 0 then
+		SetCash(session, session.Cash + offlineEarnings)
+		session.PendingOfflineEarnings = offlineEarnings
+		session.Dirty = true
+		session.Revision += 1
+	end
+
 	session.LeaderstatsCash = CreateLeaderstats(player, session.Cash)
 	sessions[player] = session
 	BroadcastState(player, session)

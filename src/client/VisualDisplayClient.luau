@@ -82,6 +82,7 @@ local tiersById: { [string]: Tier } = {}
 local upgradeIds: { string } = {}
 local latestLevels: { [string]: number } = {}
 local latestPrestigeMultiplier = 1
+local latestResearchMultiplier = 1
 
 local function fishColorFor(index: number, tierCount: number): Color3
 	local ratio = if tierCount > 1 then (index - 1) / (tierCount - 1) else 0
@@ -593,7 +594,7 @@ local function refreshDisplayLabels(): ()
 			if def ~= nil then
 				maxLevel = def.MaxLevel
 				level = latestLevels[upgradeId] or 0
-				income = level * def.IncomePerLevel * latestPrestigeMultiplier
+				income = level * def.IncomePerLevel * latestPrestigeMultiplier * latestResearchMultiplier
 			end
 		end
 		if display.levelLabel ~= nil then
@@ -696,6 +697,7 @@ local function update(tiers: { Tier }, payload: any): ()
 
 	latestLevels = {}
 	latestPrestigeMultiplier = 1
+	latestResearchMultiplier = 1
 	if typeof(payload.levels) == "table" then
 		for id, level in pairs(payload.levels) do
 			if typeof(id) == "string" and typeof(level) == "number" then
@@ -705,6 +707,9 @@ local function update(tiers: { Tier }, payload: any): ()
 	end
 	if typeof(payload.prestigeMultiplier) == "number" then
 		latestPrestigeMultiplier = payload.prestigeMultiplier
+	end
+	if typeof(payload.researchMultiplier) == "number" then
+		latestResearchMultiplier = payload.researchMultiplier
 	end
 
 	local facility = Workspace:FindFirstChild("Facility")
