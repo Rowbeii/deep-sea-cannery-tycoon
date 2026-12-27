@@ -430,8 +430,14 @@ end
 local decoratedWindows: { [Instance]: boolean } = {}
 local windowIndex = 0
 
+-- Matches every tank object by name prefix only (Window_Mackerel, Window_Bluefin,
+-- Window_Oarfish, Window_Sardine, ...) — deliberately not filtered by TycoonConfig ids.
+local function isWindowObject(instance: Instance): boolean
+	return string.sub(instance.Name, 1, 7) == "Window_"
+end
+
 local function decorateWindow(interior: Folder, candidate: Instance): ()
-	if string.match(string.lower(candidate.Name), "^window_") == nil then
+	if not isWindowObject(candidate) then
 		return
 	end
 	if decoratedWindows[candidate] then
@@ -459,7 +465,7 @@ end
 local function findWindowAncestor(instance: Instance, facility: Instance): Instance?
 	local current = instance.Parent
 	while current ~= nil and current ~= facility do
-		if string.match(string.lower(current.Name), "^window_") ~= nil then
+		if isWindowObject(current) then
 			return current
 		end
 		current = current.Parent
@@ -467,15 +473,35 @@ local function findWindowAncestor(instance: Instance, facility: Instance): Insta
 	return nil
 end
 
+local function decorateFacilityWindows(facility: Instance, interior: Folder): ()
+	for _, child in ipairs(facility:GetChildren()) do
+		if isWindowObject(child) then
+			decorateWindow(interior, child)
+		end
+	end
+end
+
 local function watchFacility(facility: Instance, interior: Folder): ()
 	facility.DescendantAdded:Connect(function(descendant: Instance)
-		if string.match(string.lower(descendant.Name), "^window_") ~= nil then
+		if isWindowObject(descendant) then
 			decorateWindow(interior, descendant)
 		elseif descendant:IsA("BasePart") then
 			local window = findWindowAncestor(descendant, facility)
 			if window ~= nil then
 				decorateWindow(interior, window)
 			end
+		end
+	end)
+
+	-- Safety net for tanks whose parts arrive in an unusual order: re-check the
+	-- direct children periodically; decorateWindow is idempotent.
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			if facility.Parent == nil then
+				return
+			end
+			decorateFacilityWindows(facility, interior)
 		end
 	end)
 end
@@ -559,10 +585,9 @@ function FacilityDecorClient.BuildInterior(facility: Instance): Folder?
 
 	interior.Parent = facility
 
-	-- Decorate every Window_<TierId> tank that is already present.
-	for _, descendant in ipairs(facility:GetDescendants()) do
-		decorateWindow(interior, descendant)
-	end
+	-- Frame, spotlight and bubble-emitter every direct Window_* child of the facility,
+	-- whatever it is called (Window_Mackerel, Window_Bluefin, Window_Oarfish, ...).
+	decorateFacilityWindows(facility, interior)
 
 	hideRawWorkspaceMeshes()
 
